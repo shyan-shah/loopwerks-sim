@@ -1,0 +1,98 @@
+"""Run the rack commissioning scenario headless. SIMULATION ONLY.
+
+    python -m scripts.run_rack                 # modelled arm (no physics)
+    python -m scripts.run_rack --mujoco        # Rizon 4 in MuJoCo does every connect and disconnect
+
+Writes the commissioning record (JSON) and a short results summary (Markdown) to demo/ by default.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import time
+from pathlib import Path
+
+os.environ.setdefault("SCRIPTED_STEP_DELAY", "0")
+
+from agents.core import run_scripted  # noqa: E402
+from rig import agent as A  # noqa: E402
+from rig.record import dumps, validate  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+async def run(seed: int = 7, faults: dict | None = None, arm=None, verbose: bool = True, on_event=None):
+    log: list[dict] = []
+
+    async def emit(type_, agent, payload, persist=True):
+        if not persist:
+            return
+        log.append({"type": type_, "agent": agent, "payload": payload})
+        if on_event:
+            on_event(type_, payload)
+        if verbose and type_ == "agent_message":
+            print(f"[agent] {payload['text']}")
+        if verbose and type_ == "tool_result" and payload["tool"] in ("run_step", "repeat_purge"):
+            o = payload["output"]
+            if isinstance(o, dict) and "step" in o:
+                print(f"   port {o['port']} {o['step']:<14} {'OK  ' if o['ok'] else 'FAIL'} {o['reason']}")
+
+    ctx = A.new_context(emit, seed=seed, faults=faults, arm=arm)
+    await run_scripted(A.AGENT, ctx)
+    return ctx.outputs["record"], log, ctx
+
+
+def summary_md(rec: dict, wall_s: float, executor: str) -> str:
+    r = rec["result"]
+    lines = ["# Rack commissioning: results summary (SIMULATION)", "", rec["banner"], "",
+             f"- Rack: {rec['rack']['rack_id']}, {rec['rack']['manifold']}",
+             f"- Executor: {executor}. Agent mode: scripted (no language model call was made).",
+             f"- Status: **{r['status']}**. Ports passed {r['ports_passed']}, failed {r['ports_failed']}, "
+             f"not run {r['ports_not_run']}.",
+             f"- Stop reason: {r['stop_reason'] or 'none'}",
+             f"- Simulated duration: {r['simulated_duration_s']} s. Wall time: {wall_s:.1f} s.", "",
+             "| Port | Result | Purges | Hold: raw drop (mbar) | Thermal part (mbar) | Compensated (mbar) | "
+             "Compliance (ml/bar) | Leak rate (ml/min) |", "|---|---|---|---|---|---|---|---|"]
+    for p in rec["ports"]:
+        holds = [s for s in p["steps"] if s["step"] == "pressure_hold"]
+        if holds:
+            for h in holds:
+                m = h["measured"]
+                lines.append(f"| {p['port']} | {p['result']} | {p['purges']} | {m['drop_mbar']} | "
+                             f"{m['thermal_part_mbar']} | {m['compensated_drop_mbar']} | "
+                             f"{m['compliance_ml_per_bar']} | {m['leak_rate_ml_min']} |")
+        else:
+            lines.append(f"| {p['port']} | {p['result']} | {p['purges']} | | | | | |")
+    lines += ["", "Limits (illustrative, desktop rig v0): compensated drop 10 mbar in 120 s at 1.0 bar, "
+              "compliance 1.0 ml/bar, leak rate 0.05 ml/min.", "",
+              "Agent notes:", ""] + [f"- {d.get('note') or d.get('summary')}" for d in rec["agent_decisions"]]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mujoco", action="store_true")
+    ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--out", default=str(ROOT / "demo"))
+    a = ap.parse_args()
+    arm = None
+    if a.mujoco:
+        from sim.rack import RackArm
+        arm = RackArm()
+    t0 = time.time()
+    rec, _log, _ctx = asyncio.run(run(a.seed, arm=arm))
+    wall = time.time() - t0
+    errs = validate(rec)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "rack_commissioning_record.json").write_text(dumps(rec))
+    (out / "rack_commissioning_summary.md").write_text(summary_md(rec, wall, rec["rig"]["executor"]["name"]),
+                                                       encoding="utf-8")
+    print(f"\nRecord: {out / 'rack_commissioning_record.json'}  valid: {not errs} {errs or ''}")
+    print(json.dumps(rec["result"]))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="560" viewBox="0 0 960 560" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#8a93a3"/>
+    </marker>
+  </defs>
+  <rect width="960" height="560" rx="14" fill="#0d1117"/>
+  <text x="32" y="44" fill="#f4f6f8" font-size="20" font-weight="600">loopwerks-sim: rack commissioning (simulation)</text>
+  <text x="32" y="68" fill="#8a93a3" font-size="13">The agent chooses the next move. Deterministic code measures, checks limits and refuses illegal moves.</text>
+
+  <!-- Agent -->
+  <rect x="32" y="96" width="270" height="150" rx="10" fill="#15181e" stroke="#4de1ff" stroke-width="1.5"/>
+  <text x="48" y="122" fill="#4de1ff" font-size="15" font-weight="600">Commissioning Agent</text>
+  <text x="48" y="144" fill="#c9d1d9" font-size="12">rig/agent.py</text>
+  <text x="48" y="168" fill="#c9d1d9" font-size="12">Scripted policy (every run so far)</text>
+  <text x="48" y="186" fill="#c9d1d9" font-size="12">Claude tool-use loop: prompt and tools</text>
+  <text x="48" y="204" fill="#c9d1d9" font-size="12">defined, never run on the rack</text>
+  <text x="48" y="228" fill="#8a93a3" font-size="11">Never in the safety loop</text>
+
+  <!-- Tools -->
+  <rect x="345" y="96" width="270" height="150" rx="10" fill="#15181e" stroke="#262a32" stroke-width="1.5"/>
+  <text x="361" y="122" fill="#f4f6f8" font-size="15" font-weight="600">Tools</text>
+  <text x="361" y="146" fill="#c9d1d9" font-size="12" font-family="Consolas, monospace">get_rack_plan</text>
+  <text x="361" y="166" fill="#c9d1d9" font-size="12" font-family="Consolas, monospace">run_step(port, step)</text>
+  <text x="361" y="186" fill="#c9d1d9" font-size="12" font-family="Consolas, monospace">repeat_purge(port)</text>
+  <text x="361" y="206" fill="#c9d1d9" font-size="12" font-family="Consolas, monospace">stop_rack(reason)</text>
+  <text x="361" y="226" fill="#c9d1d9" font-size="12" font-family="Consolas, monospace">submit_record(status, summary)</text>
+
+  <!-- State machine -->
+  <rect x="658" y="96" width="270" height="150" rx="10" fill="#15181e" stroke="#ffc44d" stroke-width="1.5"/>
+  <text x="674" y="122" fill="#ffc44d" font-size="15" font-weight="600">State machine and limits</text>
+  <text x="674" y="144" fill="#c9d1d9" font-size="12">rig/sequence.py</text>
+  <text x="674" y="168" fill="#c9d1d9" font-size="12">7 steps per port, in order</text>
+  <text x="674" y="186" fill="#c9d1d9" font-size="12">LIMITS table, timeouts</text>
+  <text x="674" y="204" fill="#c9d1d9" font-size="12">Leak or overfill: stop the whole rack</text>
+  <text x="674" y="222" fill="#c9d1d9" font-size="12">Illegal move: error, not a record</text>
+
+  <line x1="302" y1="171" x2="343" y2="171" stroke="#8a93a3" stroke-width="1.5" marker-end="url(#a)"/>
+  <line x1="615" y1="171" x2="656" y2="171" stroke="#8a93a3" stroke-width="1.5" marker-end="url(#a)"/>
+
+  <!-- Executors -->
+  <rect x="345" y="290" width="270" height="120" rx="10" fill="#15181e" stroke="#262a32" stroke-width="1.5"/>
+  <text x="361" y="316" fill="#f4f6f8" font-size="15" font-weight="600">Arm</text>
+  <text x="361" y="338" fill="#c9d1d9" font-size="12">sim/rack.py: Flexiv Rizon 4 in MuJoCo,</text>
+  <text x="361" y="356" fill="#c9d1d9" font-size="12">IK, couples within 4 mm and 3 deg</text>
+  <text x="361" y="374" fill="#c9d1d9" font-size="12">or ModelledArm (no physics)</text>
+  <text x="361" y="396" fill="#8a93a3" font-size="11">connect / disconnect / park</text>
+
+  <rect x="658" y="290" width="270" height="120" rx="10" fill="#15181e" stroke="#262a32" stroke-width="1.5"/>
+  <text x="674" y="316" fill="#f4f6f8" font-size="15" font-weight="600">Fluid model</text>
+  <text x="674" y="338" fill="#c9d1d9" font-size="12">rig/fluid.py: lumped, uncalibrated</text>
+  <text x="674" y="356" fill="#c9d1d9" font-size="12">Hidden truth per port: leak, air,</text>
+  <text x="674" y="374" fill="#c9d1d9" font-size="12">compliance, temperature drift</text>
+  <text x="674" y="396" fill="#8a93a3" font-size="11">Rig sees only sensor readings</text>
+
+  <path d="M793 246 L793 288" stroke="#8a93a3" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+  <path d="M740 246 L740 268 L480 268 L480 288" stroke="#8a93a3" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+
+  <!-- Record -->
+  <rect x="32" y="290" width="270" height="120" rx="10" fill="#15181e" stroke="#6edc8c" stroke-width="1.5"/>
+  <text x="48" y="316" fill="#6edc8c" font-size="15" font-weight="600">Commissioning record</text>
+  <text x="48" y="338" fill="#c9d1d9" font-size="12">rig/record.py: JSON per rack</text>
+  <text x="48" y="356" fill="#c9d1d9" font-size="12">Every value against its limit</text>
+  <text x="48" y="374" fill="#c9d1d9" font-size="12">Agent decisions with reasons</text>
+  <text x="48" y="396" fill="#8a93a3" font-size="11">Hidden truth never written</text>
+  <path d="M167 246 L167 288" stroke="#8a93a3" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+
+  <!-- Engineer -->
+  <rect x="32" y="446" width="270" height="80" rx="10" fill="#15181e" stroke="#262a32" stroke-width="1.5"/>
+  <text x="48" y="474" fill="#f4f6f8" font-size="15" font-weight="600">Commissioning engineer</text>
+  <text x="48" y="496" fill="#c9d1d9" font-size="12">Signs off. The agent never does.</text>
+  <path d="M167 410 L167 444" stroke="#8a93a3" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+
+  <!-- Safety layer -->
+  <rect x="345" y="446" width="583" height="80" rx="10" fill="none" stroke="#ff6b5e" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <text x="361" y="474" fill="#ff6b5e" font-size="15" font-weight="600">Hard safety layer (PLANNED, real rig only)</text>
+  <text x="361" y="496" fill="#c9d1d9" font-size="12">Relief valve, pressure switch, leak sensors and e-stop: hardwired or on a separate safety MCU.</text>
+  <text x="361" y="514" fill="#c9d1d9" font-size="12">Not commandable by the agent. Not modelled in this simulation.</text>
+</svg>
