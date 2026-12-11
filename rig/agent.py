@@ -13,6 +13,7 @@ from agents.common import GROUND_RULES
 from agents.core import AgentDef, JobContext, ScriptedSession, Tool, ToolError
 
 from . import fluid as F
+from hw.rig_link import BoardTripped
 from .record import rack_record
 from .sequence import LIMITS, STEPS, PortRun, SequenceError
 
@@ -91,6 +92,20 @@ def _run_for(ctx: JobContext, port: int) -> PortRun:
 def _measure(ctx: JobContext, run: PortRun, step: str) -> dict:
     st = _state(ctx)
     seed, arm = st["seed"], st["arm"]
+    hw = st.get("fluid")
+    if hw is not None:                                      # desktop rig board (real, or hw/mock_board.py)
+        if step == "connect":
+            a = arm.connect(run.port)
+            m = hw.measure("connect", run.port)
+            return {"align_mm": a["align_mm"], "align_deg": a["align_deg"], "dry_drop_mbar": m["dry_drop_mbar"],
+                    "dry_trace_mbar": m["dry_trace_mbar"], "arm_motion_s": a["motion_s"],
+                    "duration_s": a["motion_s"] + m["duration_s"]}
+        if step == "record":
+            m = hw.measure("record", run.port)
+            d = arm.disconnect(run.port)
+            return {"record_id": f"{RACK['rack_id']}-P{run.port}", "arm_motion_s": d["motion_s"],
+                    "duration_s": d["motion_s"] + m["duration_s"]}
+        return hw.measure(step, run.port, run.purge_s_total, attempt=run.purges + (1 if step == "purge" else 0))
     truth = F.port_truth(seed, run.port, st["faults"].get(run.port))
     if step == "connect":
         a = arm.connect(run.port)
@@ -139,7 +154,13 @@ def _run_step(ctx: JobContext, inp: dict) -> dict:
         run.check_allowed(step)
     except SequenceError as e:
         raise ToolError(str(e)) from e
-    m = _measure(ctx, run, step)
+    try:
+        m = _measure(ctx, run, step)
+    except BoardTripped as e:      # the board's own safety layer stopped the rig; the agent must now stop the rack
+        run.state, run.failure = "failed", {"step": step, "check": f"{step}:board_trip",
+                                            "reason": f"Rig board safety trip: {e}", "stop_rack": True}
+        return {"port": port, "step": step, "ok": False, "reason": f"Rig board safety trip: {e}",
+                "state": "failed", "repeat_purge_allowed": False, "stop_rack": True, "measured": {}}
     res = run.apply(step, m)
     _advance(ctx, m)
     ctx.data["rig"]["events"].append({"port": port, **res, "t_s": ctx.data["rig"]["clock"]})
@@ -160,7 +181,10 @@ def _repeat_purge(ctx: JobContext, inp: dict) -> dict:
         raise ToolError(str(e)) from e
     st = _state(ctx)
     truth = F.port_truth(st["seed"], port, st["faults"].get(port))
-    m = F.purge(truth, st["seed"], run.purge_s_total, attempt=run.purges + 1, min_s=120)
+    if st.get("fluid") is not None:
+        m = st["fluid"].measure("purge", port, run.purge_s_total, attempt=run.purges + 1, min_s=120)
+    else:
+        m = F.purge(truth, st["seed"], run.purge_s_total, attempt=run.purges + 1, min_s=120)
     m["mode"] = "extended purge: high point vents cycled for at least 120 s"
     res = run.apply("purge", m, repeat_purge=True)
     _advance(ctx, m)
@@ -302,11 +326,11 @@ AGENT = AgentDef("commissioning", "Commissioning Agent", "Runs the seven steps p
                  SYSTEM, TOOLS, build_task, scripted)
 
 
-def new_context(emit_fn, seed: int = 7, faults: dict | None = None, arm=None) -> JobContext:
+def new_context(emit_fn, seed: int = 7, faults: dict | None = None, arm=None, fluid=None) -> JobContext:
     ctx = JobContext(job_id="RACK-RUN", raw_spec={"rack": RACK["rack_id"]}, emit_fn=emit_fn, mode="scripted")
     arm = arm or ModelledArm(seed)
     ctx.data["executor"] = arm
     ctx.data["rig"] = {"seed": seed, "faults": DEFAULT_FAULTS if faults is None else faults, "arm": arm,
                        "runs": {}, "stopped": False, "stop_reason": "", "clock": 0.0, "events": [],
-                       "decisions": [], "timeline": [], "leaked_ml": {}}
+                       "decisions": [], "timeline": [], "leaked_ml": {}, "fluid": fluid}
     return ctx

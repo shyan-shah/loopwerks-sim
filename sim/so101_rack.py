@@ -1,0 +1,276 @@
+"""SO-ARM 101 desktop rig v0 in MuJoCo: the rack commissioning scenario at desktop scale. SIMULATION ONLY.
+
+This is the port of sim/rack.py from the Flexiv Rizon 4 to the arm actually on order, the SO-ARM 101 (MuJoCo
+Menagerie robotstudio_so101, Apache 2.0, copied unmodified to sim/models/robotstudio_so101/). Same executor
+interface as RackArm, so rig/agent.py runs on it unchanged: `python -m scripts.run_rack --arm so101`.
+
+Choices, stated plainly:
+- The SO-101 has 5 arm joints. It cannot hold a full 6D tool pose. The IK asks for the coupling nose position
+  (hard) and the approach axis (soft) and leaves the roll free, pulled to a rest pose. A side offset of the port
+  from the arm's plane turns into a yaw of the nose of about atan(y / x): 1 mm at 400 mm is 0.14 deg.
+- Desktop mock manifold, scaled to the SO-101's reach [ASSUMPTION, to match against the real rig]: 4 ports at
+  40 mm pitch, coupling faces 400 mm in front of the base, from 100 mm to 220 mm above the table. That is the middle of
+  the region where the SO-101 can hold the nose level (mapped by sampling: x 310 to 500 mm for z 80 to 240 mm).
+- The coupling head is held rigidly in the closed jaws, as on the Rizon. No grasp, no contact force model of the
+  latch. The connect is judged geometrically against the same 4 mm and 3 deg tolerance as the Rizon scenario.
+- The servo model is Menagerie's STS3215 fit (kp, damping, armature, 2.94 N m force range). Commanded targets are
+  rounded to the STS3215 encoder resolution (4096 counts per turn, 0.088 deg) as the real bus would. Backlash and
+  bus delay are NOT modelled; hw/README.md lists the system identification that will set them.
+- The commanded port position includes a seeded marker detection error, uniform up to 1.5 mm per axis.
+"""
+from __future__ import annotations
+
+import random
+from pathlib import Path
+from typing import Callable
+
+import mujoco
+import numpy as np
+
+from . import scene as S
+
+MODEL_XML = Path(__file__).resolve().parent / "models" / "robotstudio_so101" / "so101.xml"
+ARM = slice(0, 5)                     # shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll
+GRIP = 5
+CONTROL_DT = 0.01
+COUNT_RAD = 2 * np.pi / 4096           # STS3215 encoder resolution
+ALIGN_MM, ALIGN_DEG = 4.0, 3.0
+A_FWD = np.array([1.0, 0, 0])         # approach axis: coupling nose points along world +x, at the manifold
+MANIFOLD = dict(x=0.422, y=0.0, z_ports=(0.10, 0.14, 0.18, 0.22), w=0.020)
+COUPLING_OUT = 0.012                  # coupling face 12 mm proud of the 20 mm tube
+STANDOFF = 0.04
+DETECT_ERR = 0.0015
+NOSE = 0.030                          # coupling nose tip 30 mm past the fingertip frame
+READY = np.array([0.34, 0.0, 0.16])
+
+
+class SkillError(RuntimeError):
+    """A skill did not reach its goal within tolerance. The rig reports it; it never fakes success."""
+
+
+def port_mate(i: int) -> np.ndarray:
+    """World position of port i's coupling face (1-based), where the service nose must arrive."""
+    return np.array([MANIFOLD["x"] - MANIFOLD["w"] / 2 - COUPLING_OUT, MANIFOLD["y"], MANIFOLD["z_ports"][i - 1]])
+
+
+def build_spec() -> mujoco.MjSpec:
+    spec = mujoco.MjSpec.from_file(str(MODEL_XML))
+    spec.modelname = "loopwerks_so101_rack"
+    spec.option.timestep = 0.002
+    spec.visual.global_.offwidth, spec.visual.global_.offheight = 1920, 1080
+    spec.visual.map.znear = 0.01
+    vis = dict(contype=0, conaffinity=0)
+
+    # Coupling head in the closed jaws. In the gripper body frame the fingertip frame sits at
+    # (0.012, -0.0002, -0.098) and the approach direction is local -z (from so101.xml, site "gripperframe").
+    g = spec.body("gripper")
+    tip = np.array([0.012, -0.000218, -0.098127])
+    down = np.array([0.0, 0, -1.0])
+    for name, off, r, half, rgba in (("head_body", 0.004, 0.009, 0.010, S.PALE),
+                                     ("head_band", 0.015, 0.0095, 0.0015, S.CYAN),
+                                     ("head_nose", 0.024, 0.0045, 0.006, S.STEEL)):
+        c = S._cyl(g, name, (tip + down * off).tolist(), r, half, rgba, **vis)
+        c.mass = 0.004
+    g.add_site(name="tcp", pos=(tip + down * NOSE).tolist(), size=[0.002, 0, 0], rgba=[0, 0, 0, 0])
+
+    w = spec.worldbody
+    w.add_light(name="key", pos=[0.1, -0.5, 1.0], dir=[0.1, 0.45, -0.9], diffuse=[0.75, 0.78, 0.82],
+                castshadow=True)
+    S._box(w, "table", [0.22, 0, -0.01], [0.32, 0.25, 0.01], S.DARK)
+
+    mx, my, wd = MANIFOLD["x"], MANIFOLD["y"], MANIFOLD["w"]
+    zs = MANIFOLD["z_ports"]
+    z0, z1 = zs[0] - 0.04, zs[-1] + 0.04
+    m = w.add_body(name="manifold", pos=[mx, my, 0])
+    S._box(m, "base_plate", [0.02, 0, 0.003], [0.04, 0.08, 0.003], S.GRAPHITE)
+    S._box(m, "post", [0.02, 0, z1 / 2], [0.006, 0.006, z1 / 2], S.STEEL)
+    S._box(m, "tube", [0, 0, (z0 + z1) / 2], [wd / 2, wd / 2, (z1 - z0) / 2], [0.62, 0.64, 0.68, 1])
+    rot_y = [np.cos(np.pi / 4), 0, np.sin(np.pi / 4), 0]
+    for i, z in enumerate(zs, start=1):
+        c = S._cyl(m, f"port{i}_body", [-wd / 2 - COUPLING_OUT / 2, 0, z], 0.006, COUPLING_OUT / 2, S.COPPER, **vis)
+        c.quat = rot_y
+        m.add_site(name=f"port{i}", pos=[-wd / 2 - COUPLING_OUT, 0, z], size=[0.002, 0, 0], rgba=[0, 0, 0, 0])
+
+    e = spec.add_equality(name="dock", type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY,
+                          name1="manifold", name2="gripper", active=False)
+    e.solref = [0.01, 1]
+    w.add_camera(name="wide", pos=[0.55, -0.55, 0.40], xyaxes=[0.707, 0.707, 0, -0.25, 0.25, 0.935], fovy=40)
+    return spec
+
+
+class So101RackSim:
+    """Physics-stepped SO-101: IK every control tick, joint targets to the STS3215 position actuators."""
+
+    def __init__(self, on_frame: Callable | None = None, frame_dt: float = 1 / 30):
+        m = self.model = build_spec().compile()
+        self.data, self.ik_data = mujoco.MjData(m), mujoco.MjData(m)
+        self.tcp = m.site("tcp").id
+        self.on_frame, self.frame_dt, self._next_frame = on_frame, frame_dt, 0.0
+        self.skill = "idle"
+        self.q_rest = np.array([0.0, -1.0, 1.0, 0.0, 0.0])
+        self.data.qpos[ARM] = self.q_rest
+        self.data.ctrl[ARM] = self.q_rest
+        self.data.ctrl[GRIP] = self.data.qpos[GRIP] = 0.0           # jaws closed on the coupling head
+        mujoco.mj_forward(m, self.data)
+        self.settle(0.5)
+        q = self.ik(READY, self.data.ctrl[ARM].copy(), iters=400)
+        self.q_rest = q.copy()
+        self.data.ctrl[ARM] = q
+        self.settle(2.0)
+
+    @property
+    def t(self) -> float:
+        return float(self.data.time)
+
+    def tcp_pos(self) -> np.ndarray:
+        return self.data.site_xpos[self.tcp].copy()
+
+    def tool_axis(self, d=None) -> np.ndarray:
+        """Approach direction of the coupling nose (gripper body -z) in world coordinates."""
+        d = d or self.data
+        return -d.xmat[self.model.body("gripper").id].reshape(3, 3)[:, 2].copy()
+
+    def step(self, n: int = 1) -> None:
+        for _ in range(n):
+            mujoco.mj_step(self.model, self.data)
+            if self.on_frame and self.data.time >= self._next_frame:
+                self._next_frame = self.data.time + self.frame_dt
+                self.on_frame(self)
+
+    def settle(self, seconds: float) -> None:
+        self.step(int(seconds / self.model.opt.timestep))
+
+    def ik(self, pos: np.ndarray, q0: np.ndarray, iters: int = 60, tol: float = 2e-4,
+           strict: bool = True) -> np.ndarray:
+        """Task priority IK: nose position first, approach axis in the joint space that is left.
+
+        A 5 joint arm with a base pan cannot keep the approach axis exactly along world x when the target is off
+        the arm's vertical plane: a side offset y forces a yaw of about atan(y / x). So position is the primary
+        task, the axis the secondary one, and the engage check judges the angle that results.
+        """
+        m, d = self.model, self.ik_data
+        q = q0.copy()
+        jp, jr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+        lo, hi = m.jnt_range[ARM, 0], m.jnt_range[ARM, 1]
+        lam = 1e-4
+        for _ in range(iters):
+            d.qpos[ARM] = q
+            mujoco.mj_kinematics(m, d)
+            mujoco.mj_comPos(m, d)
+            e_p = pos - d.site_xpos[self.tcp]
+            e_r = np.cross(self.tool_axis(d), A_FWD)
+            if np.linalg.norm(e_p) < tol and np.linalg.norm(e_r) < 1e-3:
+                break
+            mujoco.mj_jacSite(m, d, jp, jr, self.tcp)
+            Jp, Jr = jp[:, ARM], jr[:, ARM]
+            # task priority: position first, the approach axis only in what is left of the joint space
+            Jp_pinv = Jp.T @ np.linalg.inv(Jp @ Jp.T + lam * np.eye(3))
+            N1 = np.eye(5) - Jp_pinv @ Jp
+            dq = Jp_pinv @ e_p
+            JrN = Jr @ N1
+            dq += N1 @ (JrN.T @ np.linalg.solve(JrN @ JrN.T + 1e-3 * np.eye(3), e_r - Jr @ dq))
+            q = np.clip(q + np.clip(dq, -0.2, 0.2), lo, hi)
+        if strict and np.linalg.norm(e_p) > 1e-3:
+            raise SkillError(f"IK did not converge for {np.round(pos, 3).tolist()} "
+                             f"(error {np.linalg.norm(e_p) * 1000:.1f} mm)")
+        return q
+
+    def move_to(self, pos, speed: float = 0.15, tol: float = 0.003, settle_s: float = 2.5) -> None:
+        pos = np.asarray(pos, float)
+        q = self.data.ctrl[ARM].copy()
+        self.ik_data.qpos[ARM] = q
+        mujoco.mj_kinematics(self.model, self.ik_data)
+        start = self.ik_data.site_xpos[self.tcp].copy()
+        n = max(int(max(0.5, 1.6 * float(np.linalg.norm(pos - start)) / speed) / CONTROL_DT), 1)
+        sub = int(round(CONTROL_DT / self.model.opt.timestep))
+        for i in range(1, n + 1):
+            s = i / n
+            s = 10 * s**3 - 15 * s**4 + 6 * s**5
+            q = self.ik(start + s * (pos - start), q, iters=8 if i < n else 300, strict=i == n)
+            self.data.ctrl[ARM] = np.round(q / COUNT_RAD) * COUNT_RAD
+            self.step(sub)
+        for _ in range(int(settle_s / CONTROL_DT)):
+            if np.linalg.norm(self.tcp_pos() - pos) < tol and np.abs(self.data.qvel[ARM]).max() < 0.02:
+                return
+            self.step(sub)
+        raise SkillError(f"{self.skill}: tool stopped {np.linalg.norm(self.tcp_pos() - pos) * 1000:.1f} mm from target")
+
+    def dock(self, on: bool) -> None:
+        m, d = self.model, self.data
+        eid = m.equality("dock").id
+        if on:
+            b1, b2 = d.body("manifold"), d.body("gripper")
+            rel = b1.xmat.reshape(3, 3).T @ (b2.xpos - b1.xpos)
+            q1i, q = np.zeros(4), np.zeros(4)
+            mujoco.mju_negQuat(q1i, b1.xquat)
+            mujoco.mju_mulQuat(q, q1i, b2.xquat)
+            m.eq_data[eid, :3] = 0
+            m.eq_data[eid, 3:6] = rel
+            m.eq_data[eid, 6:10] = q
+            m.eq_data[eid, 10] = 1
+        d.eq_active[eid] = 1 if on else 0
+
+
+class So101RackArm:
+    """Executor for rig/agent.py on the SO-101 model. Same interface as sim.rack.RackArm and hw.so101.So101HwArm."""
+    name, live = "mujoco_so101", False
+
+    def __init__(self, seed: int = 7, on_frame: Callable | None = None, detect_err: float = DETECT_ERR):
+        self.r = random.Random(f"{seed}:detect")
+        self.detect_err = detect_err
+        self.sim = So101RackSim(on_frame=on_frame)
+        self.skills: list[dict] = []
+        self.port = None
+
+    def _err(self) -> np.ndarray:
+        return np.array([self.r.uniform(-self.detect_err, self.detect_err) for _ in range(3)])
+
+    def connect(self, port: int) -> dict:
+        s, t0 = self.sim, self.sim.t
+        s.skill = "connect"
+        true = port_mate(port)
+        est = true + self._err() * np.array([0, 1, 1])
+        try:
+            s.move_to(est - [STANDOFF, 0, 0], speed=0.15)
+            s.move_to(est, speed=0.03, settle_s=2.5)
+        except SkillError as e:                    # report where the nose actually is; the limit check fails it
+            self.skills.append({"skill": "connect_motion_error", "port": port, "error": str(e)})
+        s.settle(0.2)
+        miss = float(np.linalg.norm(s.tcp_pos() - true)) * 1000
+        ang = float(np.degrees(np.arccos(np.clip(s.tool_axis() @ A_FWD, -1, 1))))
+        engaged = miss <= ALIGN_MM and ang <= ALIGN_DEG
+        if engaged:
+            s.dock(True)
+            s.settle(0.3)
+        self.port = port if engaged else None
+        self.skills.append({"skill": "connect", "port": port, "align_mm": round(miss, 2), "align_deg": round(ang, 2),
+                            "engaged": engaged, "t0": round(t0, 2), "t1": round(s.t, 2)})
+        s.skill = "docked" if engaged else "connect failed"
+        return {"align_mm": round(miss, 2), "align_deg": round(ang, 2), "motion_s": round(s.t - t0, 2)}
+
+    def disconnect(self, port: int) -> dict:
+        s, t0 = self.sim, self.sim.t
+        s.skill = "disconnect"
+        s.dock(False)
+        back = s.tcp_pos() - [STANDOFF, 0, 0]
+        back[1:] = port_mate(port)[1:]             # retract straight out along the port axis
+        s.move_to(back, speed=0.03)
+        self.port = None
+        self.skills.append({"skill": "disconnect", "port": port, "t0": round(t0, 2), "t1": round(s.t, 2)})
+        s.skill = "idle"
+        return {"motion_s": round(s.t - t0, 2)}
+
+    def park(self) -> dict:
+        s, t0 = self.sim, self.sim.t
+        s.skill = "park"
+        s.move_to(READY, speed=0.15)
+        s.skill = "parked"
+        return {"motion_s": round(s.t - t0, 2)}
+
+    def dwell(self, seconds: float) -> None:
+        self.sim.settle(seconds)
+
+    def summary(self) -> dict:
+        return {"name": self.name, "simulated": True, "physics": "MuJoCo",
+                "arm": "SO-ARM 101 (Menagerie robotstudio_so101)", "motion_s": round(self.sim.t, 1),
+                "skills": self.skills}

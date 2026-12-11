@@ -4,7 +4,7 @@
 
 ![Rack commissioning in MuJoCo: the arm couples to each manifold port, the agent runs the sequence and stops the rack on a leak at port 3](demo/rack_commissioning.gif)
 
-![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 20 tests, about 15 s on a laptop.
+![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 28 tests, a few seconds on a laptop.
 
 **Everything here is a simulation.** No rig, rack or sensor exists yet. The fluid model is uncalibrated and the limits are illustrative values for a desktop rig, not from a standard or a customer specification. This is the simulation side of [Loopwerks](https://loopwerks.com).
 
@@ -33,6 +33,11 @@ This repo simulates a robot doing it, port by port, with an agent deciding what 
 | `cell/leak_model.py` | Gas model used for the dry check inside Connect |
 | `agents/core.py` | Tool runner shared by scripted and live agents |
 | `scripts/run_rack.py`, `scripts/render_rack_video.py` | Run headless; render the video and GIF |
+| `sim/so101_rack.py` | The same scenario on the SO-ARM 101 (the desktop rig v0 arm) at desktop scale |
+| `scripts/tolerance_sweep.py` | Connect success on the SO-101 against port detection error |
+| `hw/` | Hardware layer for desktop rig v0: SO-101 via LeRobot, rig board protocol, mock board. See [hw/README.md](hw/README.md) |
+| `firmware/rig_v0/` | ESP32 firmware for the rig board, including the hard safety layer |
+| `scripts/run_rig.py` | Run the sequence through the hardware layer (dry-run arm and mock board by default) |
 
 ## The 7 step sequence
 
@@ -78,7 +83,10 @@ pip install -r requirements.txt
 
 python -m scripts.run_rack                    # modelled arm, no physics, about 1 s
 python -m scripts.run_rack --mujoco           # Rizon 4 in MuJoCo does every connect and disconnect
-python -m pytest -q                           # 20 tests
+python -m scripts.run_rack --arm so101        # SO-ARM 101 in MuJoCo, desktop scale
+python -m scripts.tolerance_sweep             # SO-101 connect success against detection error
+python -m scripts.run_rig                     # hardware code path, dry-run arm + mock board
+python -m pytest -q                           # 28 tests
 python -m scripts.render_rack_video           # demo/rack_commissioning.mp4 and .gif (needs ffmpeg)
 ```
 
@@ -97,15 +105,37 @@ MuJoCo arm, seed 7, scripted agent, run on 3 December 2026 ([summary](demo/rack_
 
 Simulated duration 1590 s; wall time 54 s on a laptop. The planted leak was caught at step 5 on port 3, and port 4 never saw liquid.
 
+## SO-ARM 101 at desktop scale
+
+`sim/so101_rack.py` ports the scenario to the arm on order (Menagerie `robotstudio_so101`, Apache 2.0). A 4 port mock manifold at 40 mm pitch sits 400 mm in front of the base, 100 to 220 mm up: the middle of the region where the SO-101 can hold the nose level, mapped by sampling its joint space. Commanded joint targets are rounded to the STS3215 encoder resolution. Backlash and bus delay are not modelled yet.
+
+The SO-101 has 5 arm joints, so it cannot hold a full 6D tool pose. The IK puts the nose position first and the approach axis second. A port off the arm's vertical plane makes the nose yaw by about atan(y / x), 0.14 deg per mm at 400 mm, well inside the 3 deg engage tolerance.
+
+**How good does port detection have to be?** (`scripts/tolerance_sweep.py`, simulation, 40 connects per row)
+
+| Detection error bound per axis | Connect success | Miss p95 |
+|---|---|---|
+| up to 3 mm | 100 % | 3.2 mm |
+| 4 mm | 75 % | 4.5 mm |
+| 5 mm | 52.5 % | 5.5 mm |
+| 6 mm | 35 % | 6.7 mm |
+
+So the camera and marker pipeline (or hand teaching) must locate a port to within about 3 mm per axis for a 4 mm engage tolerance, before backlash is added. The full rack run on the SO-101 reaches the same verdicts as the Rizon run ([summary](demo/so101/rack_commissioning_summary.md)).
+
+## Hardware layer (written, not yet run on hardware)
+
+`hw/` and `firmware/rig_v0/` are the code for desktop rig v0, written before the arms arrived. An ESP32 board owns the pump, valves and sensors, runs each timed routine and returns raw traces; it also owns the hard limits (over pressure, wet leak sensor, routine timeout, watchdog), which latch and cannot be cleared from the host. `hw/rig_link.py` turns the traces into the same measurements the state machine checks. `hw/mock_board.py` speaks the same protocol, driven by the sim's hidden faults, so the whole stack runs end to end today; a test checks that the hardware path and the simulated path give the same verdict port by port. The bring-up checklist and parts list are in [hw/README.md](hw/README.md).
+
 ## Built vs Planned
 
 | Built (in this repo, simulated) | Planned |
 |---|---|
-| 7 step state machine with limits, timeouts and stop rules | Desktop rig v0: SO-ARM 101, a mock manifold, small pump, valves and sensors (arms ordered; nothing else built) |
-| Rizon 4 in MuJoCo coupling to four ports, alignment from the physics | Porting the scene to the SO-101 model after system identification on the real arm |
+| 7 step state machine with limits, timeouts and stop rules | Desktop rig v0 hardware: SO-ARM 101, a mock manifold, small pump, valves and sensors (arms ordered; nothing else built). Its software is written: see `hw/` |
+| Rizon 4 and SO-ARM 101 in MuJoCo coupling to four ports, alignment from the physics | Fitting the SO-101 servo model (backlash, delay) from system identification on the real arm |
+| Hardware layer and ESP32 firmware with a latched safety layer, run against a mock board | First run on the real board and arm; firmware not yet compiled |
 | Lumped fluid model with hidden faults and temperature compensation | Calibrating the fluid model against measured traces |
 | Scripted Commissioning Agent and a validated record | A live Claude run on the rack scenario |
-| 20 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
+| 28 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
 | | Force control of the coupling. There is no contact force model of the latch in this sim |
 
 ## Roadmap
@@ -123,6 +153,7 @@ Code: MIT, see [LICENSE](LICENSE).
 | Item | Source | Licence |
 |---|---|---|
 | Flexiv Rizon 4 model | [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) `flexiv_rizon4`, files copied unmodified to `sim/models/flexiv_rizon4/` | Apache 2.0, licence file kept in that folder |
+| SO-ARM 101 model | [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) `robotstudio_so101`, files copied unmodified to `sim/models/robotstudio_so101/` | Apache 2.0, licence file kept in that folder |
 | MuJoCo | `pip install mujoco` | Apache 2.0 |
 
 The arm model has not been checked against a real Rizon 4. Comments in the code refer to `RIG_V0_DESIGN.md` and `CAD_LOG.md`; those design notes live in a private repository. This code was extracted from a private Loopwerks working repository; the history before this first commit is not included.

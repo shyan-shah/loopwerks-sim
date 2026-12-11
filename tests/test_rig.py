@@ -188,3 +188,107 @@ def test_mujoco_arm_couples_within_tolerance_and_refuses_a_bad_alignment():
     ok, check, _ = __import__("rig.sequence", fromlist=["evaluate"]).evaluate(
         "connect", {**c, "dry_drop_mbar": 1.0, "duration_s": 40})
     assert not ok and check == "connect:align"
+
+
+# ---- SO-ARM 101 desktop rig model ----------------------------------------------------------------------
+def test_so101_couples_every_port_within_tolerance():
+    from sim.so101_rack import ALIGN_DEG, ALIGN_MM, So101RackArm
+    arm = So101RackArm(seed=3)
+    for port in (1, 2, 3, 4):
+        r = arm.connect(port)
+        assert r["align_mm"] <= ALIGN_MM and r["align_deg"] <= ALIGN_DEG and arm.port == port
+        arm.disconnect(port)
+        assert arm.port is None
+
+
+def test_so101_refuses_to_engage_when_detection_is_far_off():
+    from sim.so101_rack import ALIGN_MM, So101RackArm
+    arm = So101RackArm(seed=3, detect_err=0.0)
+    arm._err = lambda: __import__("numpy").array([0.0, 0.0, 0.009])   # 9 mm high: must not engage
+    r = arm.connect(2)
+    assert r["align_mm"] > ALIGN_MM and arm.port is None
+
+
+def test_full_rack_run_on_so101_matches_the_modelled_arm_outcome():
+    from sim.so101_rack import So101RackArm
+    rec, _log, _ctx = asyncio.run(run(7, arm=So101RackArm(seed=7), verbose=False))
+    assert not validate(rec)
+    assert rec["result"]["status"] == "stopped" and rec["result"]["ports_passed"] == 2
+    assert rec["rig"]["executor"]["name"] == "mujoco_so101"
+
+
+# ---- desktop rig board path (hw/), run against the mock board ------------------------------------------
+def _board_run(seed=7, faults=None, mock_kw=None):
+    from hw.mock_board import MockBoard
+    from hw.rig_link import HwFluid, RigLink
+    faults = A.DEFAULT_FAULTS if faults is None else faults
+    board = MockBoard(seed=seed, faults=faults, **(mock_kw or {}))
+    link = RigLink(board)
+    assert link.hello()["protocol"] == "loopwerks-rig/0"
+
+    async def go():
+        ctx = A.new_context(lambda *a, **k: asyncio.sleep(0), seed=seed, faults=faults, fluid=HwFluid(link))
+        from agents.core import run_scripted
+        await run_scripted(A.AGENT, ctx)
+        return ctx.outputs["record"], board
+    return asyncio.run(go())
+
+
+def test_board_path_reaches_the_same_verdicts_as_the_sim_path():
+    rec_hw, board = _board_run()
+    rec_sim, _log, _ctx = asyncio.run(run(7, verbose=False))
+    assert not validate(rec_hw)
+    assert rec_hw["result"]["status"] == rec_sim["result"]["status"] == "stopped"
+    assert [p["result"] for p in rec_hw["ports"]] == [p["result"] for p in rec_sim["ports"]]
+    assert {m["cmd"] for m in board.log} >= {"hello", "dry_check", "fill", "flush", "purge", "hold", "leak"}
+
+
+def test_board_path_passes_a_clean_rack():
+    rec, _board = _board_run(seed=7, faults={})
+    assert rec["result"]["status"] == "pass" and rec["result"]["ports_passed"] == 4
+
+
+def test_board_trip_stops_the_rack_and_software_cannot_override_it():
+    from hw.mock_board import MockBoard
+    from hw.rig_link import BoardTripped, RigLink
+    link = RigLink(MockBoard())
+    with pytest.raises(BoardTripped):
+        link.call("hold", port=1, bar=2.0, stabilise_s=30, hold_s=120)      # above the 1.5 bar trip
+    with pytest.raises(BoardTripped):
+        link.call("fill", port=1, max_ml=300)                                # latched: nothing else runs
+    link.safe()                                                              # safe is always allowed
+
+
+def test_metrics_match_the_simulated_rig_formulas():
+    from hw import metrics as M
+    t = F.port_truth(1, 1)
+    t.leak_um, t.drift_k_per_s = 15.0, 0.001
+    h = F.pressure_hold(t, 1, purge_s_total=300)
+    n = len(h["pressure_trace_bar"])
+    temps = [20 + h["temp_change_k"] * k / (n - 1) for k in range(n)]
+    m = M.pressure_hold(h["pumped_ml"], 1.0, h["pressure_trace_bar"], temps, 30, 120, t.volume_l)
+    assert m["compliance_ml_per_bar"] == pytest.approx(h["compliance_ml_per_bar"], rel=1e-3)
+    assert m["compensated_drop_mbar"] == pytest.approx(h["compensated_drop_mbar"], rel=0.1, abs=3)
+    assert M.ripple_pct([1.0, 1.0, 1.0]) == 0 and M.ripple_pct([0.9, 1.1]) == pytest.approx(10.0)
+
+
+def test_hardware_arm_dry_run_with_mock_board_runs_the_whole_rack(tmp_path):
+    import json as _json
+
+    from hw.mock_board import MockBoard
+    from hw.rig_link import HwFluid, RigLink
+    from hw.so101 import So101HwArm
+    from sim.so101_rack import port_mate
+    taught = tmp_path / "taught.json"
+    taught.write_text(_json.dumps({"ports": {str(i): {"nose_m": port_mate(i).tolist()} for i in (1, 2, 3, 4)}}))
+    arm = So101HwArm(robot=None, taught_file=taught, dry_run=True)
+    link = RigLink(MockBoard(seed=7, faults=A.DEFAULT_FAULTS))
+
+    async def go():
+        from agents.core import run_scripted
+        ctx = A.new_context(lambda *a, **k: asyncio.sleep(0), seed=7, arm=arm, fluid=HwFluid(link))
+        await run_scripted(A.AGENT, ctx)
+        return ctx.outputs["record"]
+    rec = asyncio.run(go())
+    assert not validate(rec) and rec["result"]["status"] == "stopped"
+    assert all(s["align_mm"] < 1.0 for s in arm.skills if s["skill"] == "connect")

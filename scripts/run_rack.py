@@ -2,6 +2,7 @@
 
     python -m scripts.run_rack                 # modelled arm (no physics)
     python -m scripts.run_rack --mujoco        # Rizon 4 in MuJoCo does every connect and disconnect
+    python -m scripts.run_rack --arm so101     # SO-ARM 101 (the desktop rig v0 arm) in MuJoCo
 
 Writes the commissioning record (JSON) and a short results summary (Markdown) to demo/ by default.
 """
@@ -73,14 +74,18 @@ def summary_md(rec: dict, wall_s: float, executor: str) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mujoco", action="store_true")
+    ap.add_argument("--mujoco", action="store_true", help="same as --arm rizon4")
+    ap.add_argument("--arm", choices=["modelled", "rizon4", "so101"], default="modelled")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--out", default=str(ROOT / "demo"))
     a = ap.parse_args()
     arm = None
-    if a.mujoco:
+    if a.mujoco or a.arm == "rizon4":
         from sim.rack import RackArm
         arm = RackArm()
+    elif a.arm == "so101":
+        from sim.so101_rack import So101RackArm
+        arm = So101RackArm(seed=a.seed)
     t0 = time.time()
     rec, _log, _ctx = asyncio.run(run(a.seed, arm=arm))
     wall = time.time() - t0
