@@ -24,12 +24,19 @@ from rig.record import dumps, validate  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 
 
-async def run(seed: int = 7, faults: dict | None = None, arm=None, verbose: bool = True, on_event=None):
+async def run(seed: int = 7, faults: dict | None = None, arm=None, verbose: bool = True, on_event=None,
+              live: bool = False):
+    """live=True drives the agent with Claude through agents.core.LiveRunner (needs ANTHROPIC_API_KEY); the model's
+    messages go into the record as its decisions, since the live agent has no scripted notes."""
     log: list[dict] = []
+    holder: dict = {}
 
     async def emit(type_, agent, payload, persist=True):
         if not persist:
             return
+        if live and type_ == "agent_message" and holder:
+            st = holder["ctx"].data["rig"]
+            st["decisions"].append({"agent": "commissioning", "t_s": round(st["clock"], 1), "note": payload["text"]})
         log.append({"type": type_, "agent": agent, "payload": payload})
         if on_event:
             on_event(type_, payload)
@@ -41,7 +48,14 @@ async def run(seed: int = 7, faults: dict | None = None, arm=None, verbose: bool
                 print(f"   port {o['port']} {o['step']:<14} {'OK  ' if o['ok'] else 'FAIL'} {o['reason']}")
 
     ctx = A.new_context(emit, seed=seed, faults=faults, arm=arm)
-    await run_scripted(A.AGENT, ctx)
+    holder["ctx"] = ctx
+    if live:
+        from agents.core import LiveRunner, model_name
+        await LiveRunner().run(A.AGENT, ctx, max_turns=80)
+        ctx.outputs["record"]["agent_mode"] = f"live ({model_name()})"
+    else:
+        await run_scripted(A.AGENT, ctx)
+        ctx.outputs["record"]["agent_mode"] = "scripted (no language model call was made)"
     return ctx.outputs["record"], log, ctx
 
 
@@ -49,7 +63,7 @@ def summary_md(rec: dict, wall_s: float, executor: str) -> str:
     r = rec["result"]
     lines = ["# Rack commissioning: results summary (SIMULATION)", "", rec["banner"], "",
              f"- Rack: {rec['rack']['rack_id']}, {rec['rack']['manifold']}",
-             f"- Executor: {executor}. Agent mode: scripted (no language model call was made).",
+             f"- Executor: {executor}. Agent mode: {rec.get('agent_mode', 'scripted (no language model call was made)')}.",
              f"- Status: **{r['status']}**. Ports passed {r['ports_passed']}, failed {r['ports_failed']}, "
              f"not run {r['ports_not_run']}.",
              f"- Stop reason: {r['stop_reason'] or 'none'}",
@@ -79,8 +93,11 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--detect", choices=["uniform", "camera"], default="uniform",
                     help="SO-101 only: port detection by seeded uniform error or by wrist camera and ArUco markers")
+    ap.add_argument("--live", action="store_true", help="drive the agent with Claude (needs ANTHROPIC_API_KEY)")
     ap.add_argument("--out", default=str(ROOT / "demo"))
     a = ap.parse_args()
+    if a.live and not os.environ.get("ANTHROPIC_API_KEY"):
+        raise SystemExit("--live needs ANTHROPIC_API_KEY set. Nothing was run.")
     arm = None
     if a.mujoco or a.arm == "rizon4":
         from sim.rack import RackArm
@@ -89,7 +106,7 @@ def main() -> None:
         from sim.so101_rack import So101RackArm
         arm = So101RackArm(seed=a.seed, detect=a.detect)
     t0 = time.time()
-    rec, _log, _ctx = asyncio.run(run(a.seed, arm=arm))
+    rec, _log, _ctx = asyncio.run(run(a.seed, arm=arm, live=a.live))
     wall = time.time() - t0
     errs = validate(rec)
     out = Path(a.out)

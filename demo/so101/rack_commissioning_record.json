@@ -998,5 +998,6 @@
   "at": null,
   "note": "A commissioning engineer must review and sign. The rig never signs off a rack."
  },
- "created_at": "2026-12-12T00:09:35+00:00"
+ "created_at": "2026-12-12T00:21:05+00:00",
+ "agent_mode": "scripted (no language model call was made)"
 }

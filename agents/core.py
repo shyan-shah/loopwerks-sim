@@ -277,11 +277,15 @@ class LiveRunner:
 
     async def _call(self, agent: AgentDef, ctx: JobContext, messages: list):
         global _fallbacks_disabled
-        import anthropic
+        try:
+            from anthropic import BadRequestError
+        except ImportError:                 # a stubbed client in tests does not need the SDK installed
+            class BadRequestError(Exception):
+                pass
         use_fb = _use_fallbacks()
         try:
             return await self._stream_once(agent, ctx, messages, use_fb)
-        except anthropic.BadRequestError as e:
+        except BadRequestError as e:
             if not use_fb:
                 raise
             log.warning("request with fallbacks rejected (%s); retrying without", e)

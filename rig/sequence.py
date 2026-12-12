@@ -98,6 +98,7 @@ class PortRun:
     purges: int = 0
     purge_s_total: float = 0.0
     failure: dict | None = None
+    awaiting_purge: bool = False      # a hold showed trapped air: only a repeat purge (or a rack stop) may follow
 
     def next_step(self) -> str | None:
         if self.state in ("failed", "recorded"):
@@ -109,12 +110,14 @@ class PortRun:
         if self.state == "failed":
             raise SequenceError(f"Port {self.port} has failed. No further steps.")
         if repeat_purge:
-            if step != "purge" or self.state != "purged":
+            if step != "purge" or self.state != "purged" or not self.awaiting_purge:
                 raise SequenceError("A repeat purge is only allowed straight after a pressure hold showed trapped air.")
             if self.purges >= LIMITS["purge"]["max_purges"]:
                 raise SequenceError(f"Port {self.port} has had {self.purges} purges; the limit is "
                                     f"{LIMITS['purge']['max_purges']}.")
             return
+        if self.awaiting_purge:
+            raise SequenceError(f"Port {self.port}: the hold showed trapped air. Only a repeat purge is allowed now.")
         if step != self.next_step():
             raise SequenceError(f"Port {self.port}: next step is {self.next_step()}, not {step}.")
 
@@ -128,6 +131,7 @@ class PortRun:
                  "reason": reason, "limits": LIMITS[step], "measured": measured}
         self.steps.append(entry)
         retry_air = (check == "pressure_hold:compliance_high" and self.purges < LIMITS["purge"]["max_purges"])
+        self.awaiting_purge = retry_air
         if ok:
             self.state = STATE_AFTER[step]
         elif retry_air:

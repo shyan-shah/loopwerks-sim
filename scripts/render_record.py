@@ -168,7 +168,7 @@ def render(rec: dict, raw: bytes | None = None) -> str:
     stop = (f"<div class='stop'><b>Rack stopped.</b> {E(res['stop_reason'])}</div>" if res.get("stop_reason") else "")
     info = [("Rack", r.get("rack_id")), ("Site", r.get("site")), ("Manifold", r.get("manifold")),
             ("Fluid", r.get("fluid")), ("Rig", f"{rig.get('rig_id')} ({rig.get('software', '')})"),
-            ("Arm", ex.get("arm") or ex.get("name")), ("Sensor calibration", rig.get("sensor_calibration")),
+            ("Arm", ex.get("arm") or ex.get("name")), ("Agent", rec.get("agent_mode", "not stated")), ("Sensor calibration", rig.get("sensor_calibration")),
             ("Procedure", " &rarr; ".join(E(s.replace('_', ' ')) for s in rec["procedure"]["steps"])),
             ("Record created", _when(rec.get("created_at"))), ("Duration", f"{res.get('simulated_duration_s', 0) / 60:.1f} min"
                                                   + (" (simulated)" if rec.get("simulated") else ""))]
