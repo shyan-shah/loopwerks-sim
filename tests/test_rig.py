@@ -279,6 +279,38 @@ def test_camera_connect_refuses_when_the_marker_is_not_seen(monkeypatch):
     assert arm.skills[-1]["reason"] == "marker not found"
 
 
+def test_sysid_recovers_the_backlash_and_sees_added_latency_on_the_sim():
+    from hw import sysid as S
+    fits = {}
+    for bl, lat in ((0.0, 0), (0.5, 0), (1.0, 3)):
+        io = S.SimJoints(backlash_deg=bl, latency_ticks=lat)
+        fits[(bl, lat)] = S.identify(io, io.q.copy(), joints=[2], amps_deg=(2.0, 4.0))[0]["fit"]
+    for (bl, _lat), f in fits.items():
+        assert abs(f["backlash_deg"] - bl) < 0.05 and abs(f["static_gain"] - 1) < 0.03
+    assert fits[(1.0, 3)]["delay_ms"] - fits[(0.0, 0)]["delay_ms"] >= 15     # 30 ms added, 20 ms samples
+
+
+def test_sysid_on_the_real_arm_path_sends_nothing_in_dry_run():
+    import numpy as np
+
+    from hw import sysid as S
+
+    class Robot:
+        sent = []
+
+        def get_observation(self):
+            return {f"{j}.pos": 0.0 for j in S.JOINTS}
+
+        def send_action(self, a):
+            self.sent.append(a)
+    r = Robot()
+    io = S.ArmJoints(r, dry_run=True)
+    S.run_joint(io, 0, np.zeros(5), amps_deg=(1.0,))
+    assert r.sent == []
+    with pytest.raises(ValueError):
+        S.schedule((10.0,))                                    # would be split by max_relative_target
+
+
 def test_full_rack_run_on_so101_matches_the_modelled_arm_outcome():
     from sim.so101_rack import So101RackArm
     rec, _log, _ctx = asyncio.run(run(7, arm=So101RackArm(seed=7), verbose=False))

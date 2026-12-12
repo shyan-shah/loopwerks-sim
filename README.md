@@ -4,7 +4,7 @@
 
 ![Rack commissioning in MuJoCo: the arm couples to each manifold port, the agent runs the sequence and stops the rack on a leak at port 3](demo/rack_commissioning.gif)
 
-![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 34 tests, a few seconds on a laptop.
+![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 36 tests, a few seconds on a laptop.
 
 **Everything here is a simulation.** No rig, rack or sensor exists yet. The fluid model is uncalibrated and the limits are illustrative values for a desktop rig, not from a standard or a customer specification. This is the simulation side of [Loopwerks](https://loopwerks.com).
 
@@ -87,7 +87,7 @@ python -m scripts.run_rack --mujoco           # Rizon 4 in MuJoCo does every con
 python -m scripts.run_rack --arm so101        # SO-ARM 101 in MuJoCo, desktop scale
 python -m scripts.tolerance_sweep             # SO-101 connect success against detection error
 python -m scripts.run_rig                     # hardware code path, dry-run arm + mock board
-python -m pytest -q                           # 34 tests
+python -m pytest -q                           # 36 tests
 python -m scripts.render_rack_video           # demo/rack_commissioning.mp4 and .gif (needs ffmpeg)
 ```
 
@@ -132,7 +132,7 @@ With the assumed servo model the arm alone uses up to about 1.4 mm of the 4 mm e
 | ideal | 40/40 | 100 % | 0.2 mm | 0.4 mm | 0.6 mm |
 | 0.5 deg backlash, 1 tick latency | 40/40 | 100 % | 2.2 mm | 3.0 mm | 4.0 mm |
 
-The vision itself is good to about 0.2 mm in simulation; with backlash, the error comes from the arm not knowing exactly where its own camera is. The worst connect sat right at the 4 mm limit, so on the real arm the next steps are a second look from the standoff and approaching every pose from the same side to take up the play. Rendered images are cleaner than a real webcam's: no lens distortion, blur or glare, and the hand-eye calibration is taken as exact. The SO-101 rack run in `demo/so101/` uses camera detection. The full rack run on the SO-101 reaches the same verdicts as the Rizon run ([summary](demo/so101/rack_commissioning_summary.md)).
+The vision itself is good to about 0.2 mm in simulation; with backlash, the error comes from the arm not knowing exactly where its own camera is. That case is pessimistic: the sim puts the play outside the encoder, and if the STS3215 encoder reads the output shaft, as expected, most of it would be visible to the host. `hw/sysid.py` will tell. The worst connect sat right at the 4 mm limit, so on the real arm the next steps are a second look from the standoff and approaching every pose from the same side to take up the play. Rendered images are cleaner than a real webcam's: no lens distortion, blur or glare, and the hand-eye calibration is taken as exact. The SO-101 rack run in `demo/so101/` uses camera detection. The full rack run on the SO-101 reaches the same verdicts as the Rizon run ([summary](demo/so101/rack_commissioning_summary.md)).
 
 ## Hardware layer (written, not yet run on hardware)
 
@@ -147,7 +147,7 @@ The vision itself is good to about 0.2 mm in simulation; with backlash, the erro
 | Hardware layer and ESP32 firmware with a latched safety layer, run against a mock board | First run on the real board and arm; firmware not yet compiled |
 | Lumped fluid model with hidden faults and temperature compensation | Calibrating the fluid model against measured traces |
 | Scripted Commissioning Agent and a validated record | A live Claude run on the rack scenario |
-| 34 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
+| 36 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
 | | Force control of the coupling. There is no contact force model of the latch in this sim |
 
 ## Roadmap

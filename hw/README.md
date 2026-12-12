@@ -11,6 +11,7 @@ python -m scripts.run_rig --board /dev/ttyUSB0 --arm /dev/ttyACM0 --live
 | File | What it is |
 |---|---|
 | `so101.py` | The real SO-101 as a rig executor via LeRobot. IK and FK from the same MuJoCo model as the sim. Dry run by default |
+| `sysid.py` | Joint step responses at 50 Hz; fits backlash, gain and delay. Runs on the sim now, the arm later. Dry run by default |
 | `teach_ports.py` | Torque off, put the nose on each port by hand, record. Writes `taught_ports.json` |
 | `rig_link.py` | Host side of the board protocol (`loopwerks-rig/0`, newline JSON over USB serial) and `HwFluid`, which turns each step into the measurements `rig/sequence.py` checks |
 | `metrics.py` | Raw traces to measurements: the same formulas as `rig/fluid.py` |
@@ -34,7 +35,8 @@ Arm (SO-ARM 101 follower):
 3. **Joint map check before any powered move.** With torque off, read `get_observation()` at the sim's zero pose and at +20 deg per joint. Set `JOINT_MAP` sign and offset so that `robot_to_rad` matches the sim joint angles. The assumption in the code is sign +1, offset 0; it is unverified.
 4. Print the coupling head holder, close the jaws on it, then `python -m hw.teach_ports --port <port>`.
 5. `python -m scripts.run_rig --arm <port>` (dry run) and read the logged joint targets. Then `--live` with the e-stop in hand, fluid lines disconnected.
-6. System identification for the sim: step responses per joint at 2 or 3 amplitudes, logged at 50 Hz. Fit the STS3215 gains, backlash and delay, then set them in `sim/so101_rack.py`. Rerun `scripts/tolerance_sweep.py` with the fitted servo model.
+6. System identification for the sim: `python -m hw.sysid --arm <port>` prints the schedule (dry run); add `--live` to run it, e-stop in hand, coupling off. Steps of 1, 2 and 4 deg per joint, logged at 50 Hz; it fits backlash, static gain, apparent delay and time constant and writes the log to `runs/sysid.json`. Set `BACKLASH_DEG` and `LATENCY_TICKS` in `sim/so101_rack.py` from the fit and rerun `scripts/tolerance_sweep.py`. On the sim it recovers planted backlash to within 0.05 deg; delay resolves to about one 20 ms sample. It reads the servo's own encoder, so play outside the encoder (loose horn, flexing printed link) needs an outside reference: a dial gauge, or the wrist camera on a fixed marker.
+7. Check where the STS3215 encoder sits. If it reads the output shaft (expected), the sim's camera pose error from backlash (`wrist_cam_pose_from_encoders`, which reads the motor side) is pessimistic; switch it to the read joint position.
 
 Board:
 
