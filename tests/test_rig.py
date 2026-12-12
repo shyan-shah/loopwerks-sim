@@ -137,6 +137,32 @@ def test_agent_mode_is_part_of_the_record_and_checked():
     assert validate({**rec, "agent_mode": "live (x)"}) == []
 
 
+def test_time_breakdown_adds_up_to_the_rack_clock_and_shows_in_the_report():
+    from scripts.render_record import render
+    for faults in ({}, None):                                     # clean rack, and the default stopped rack
+        kw = {"faults": faults} if faults is not None else {}
+        rec, _, _ = asyncio.run(run(seed=7, verbose=False, **kw))
+        tb, res = rec["result"]["time_breakdown"], rec["result"]
+        assert tb["simulated"] is True and validate(rec) == []
+        tot = tb["total"]
+        assert tot["total_s"] == res["simulated_duration_s"]
+        assert abs(tot["arm_s"] + tot["checks_s"] + tot["fluid_s"] + tot["other_s"] - tot["total_s"]) < 0.5
+        assert all(v > 0 for k, v in tot.items() if k != "other_s")
+        for p in rec["ports"]:                                     # per port matches the step durations
+            if p["steps"]:
+                assert abs(tb["per_port"][str(p["port"])]["total_s"]
+                           - sum(s["measured"]["duration_s"] for s in p["steps"])) < 0.5
+        if faults == {}:
+            assert tot["other_s"] < 1                              # nothing outside port steps on a clean rack
+        else:
+            assert tot["other_s"] > 0 and "4" not in tb["per_port"]  # stop and uncoupling; port 4 never ran
+        page = render(rec)
+        assert "Time per rack" in page and "Fluid dwell" in page and "(simulated)" in page
+    bad = __import__("copy").deepcopy(rec)
+    bad["result"]["time_breakdown"]["total"]["fluid_s"] += 10_000
+    assert any("time breakdown" in e for e in validate(bad))
+
+
 def test_clean_rack_passes_every_port():
     rec, _, _ = asyncio.run(run(seed=7, faults={}, verbose=False))
     assert rec["result"]["status"] == "pass" and validate(rec) == []

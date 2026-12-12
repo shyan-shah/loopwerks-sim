@@ -68,7 +68,10 @@ def summary_md(rec: dict, wall_s: float, executor: str) -> str:
              f"- Status: **{r['status']}**. Ports passed {r['ports_passed']}, failed {r['ports_failed']}, "
              f"not run {r['ports_not_run']}.",
              f"- Stop reason: {r['stop_reason'] or 'none'}",
-             f"- Simulated duration: {r['simulated_duration_s']} s. Wall time: {wall_s:.1f} s.", "",
+             f"- Simulated duration: {r['simulated_duration_s']} s. Wall time: {wall_s:.1f} s.",
+             *([f"- Simulated time split: arm motion {t['arm_s'] / 60:.1f} min, rig checks {t['checks_s'] / 60:.1f} "
+                f"min, fluid dwell {t['fluid_s'] / 60:.1f} min, other {t['other_s'] / 60:.1f} min."]
+               if (t := r.get("time_breakdown", {}).get("total")) else []), "",
              "| Port | Result | Purges | Hold: raw drop (mbar) | Thermal part (mbar) | Compensated (mbar) | "
              "Compliance (ml/bar) | Leak rate (ml/min) |", "|---|---|---|---|---|---|---|---|"]
     for p in rec["ports"]:

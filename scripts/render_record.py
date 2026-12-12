@@ -16,6 +16,8 @@ import html
 import json
 from pathlib import Path
 
+from rig.record import TIME_NOTE, time_breakdown
+
 E = html.escape
 
 # (step, label, unit, measured value, judge against the limits, limit text, the record's check ids for this column)
@@ -94,6 +96,13 @@ ol.dec li { margin-bottom: 1.2mm; }
        margin: 0 1.5mm 0 5mm; }
 .box:first-child { margin-left: 0; }
 footer { margin-top: 3mm; font-size: 7pt; color: #7a8491; display: flex; justify-content: space-between; gap: 4mm; }
+table.time { margin-top: 1mm; }
+table.time td.barc { width: 42%; }
+.bar { display: flex; height: 2.6mm; background: #f3f5f7; }
+.bar i { display: block; height: 100%; }
+.key { display: inline-block; width: 2.4mm; height: 2.4mm; margin-right: 1.2mm; vertical-align: -0.2mm; }
+tr.tot td { border-top: 1.5px solid #1b1f24; }
+.tnote { font-size: 7.6pt; color: #5b6573; margin: 1mm 0 0; }
 code { font-family: Consolas, "DejaVu Sans Mono", monospace; font-size: 6.8pt; }
 """
 
@@ -169,6 +178,36 @@ def port_rows(rec: dict) -> tuple[str, list[str]]:
     return table, notes
 
 
+TIME_COLS = [("arm_s", "Arm motion", "#3b6ea8"), ("checks_s", "Rig checks", "#8a96a3"),
+             ("fluid_s", "Fluid dwell", "#2f8f6b"), ("other_s", "Other", "#d9a441")]
+
+
+def time_table(rec: dict) -> str:
+    """Where the rack's time went, per port and in total, with a bar per row. Older records are computed here."""
+    res = rec["result"]
+    tb = res.get("time_breakdown") or time_breakdown(rec["ports"], res.get("simulated_duration_s", 0))
+    rows = [(f"Port {k}", v) for k, v in sorted(tb["per_port"].items(), key=lambda kv: int(kv[0]))]
+    rows.append(("Rack", tb["total"]))
+    scale = max((v["total_s"] for _, v in rows), default=0) or 1
+    body = []
+    for name, v in rows:
+        bar = "".join(f"<i style='width:{100 * v.get(k, 0) / scale:.2f}%;background:{c}'></i>"
+                      for k, _l, c in TIME_COLS if v.get(k, 0) > 0)
+        cells = "".join(f"<td>{v[k] / 60:.1f}</td>" if k in v else "<td class='na'>&ndash;</td>"
+                        for k, _l, _c in TIME_COLS)
+        tr = " class='tot'" if name == "Rack" else ""
+        body.append(f"<tr{tr}><td class='l'><b>{name}</b></td>{cells}<td><b>{v['total_s'] / 60:.1f}</b></td>"
+                    f"<td class='l barc'><span class='bar'>{bar}</span></td></tr>")
+    head = "".join(f"<th><span class='key' style='background:{c}'></span>{l}<span class='lim'>min</span></th>"
+                   for _k, l, c in TIME_COLS)
+    arm_share = 100 * tb["total"]["arm_s"] / (tb["total"]["total_s"] or 1)
+    sim = " (simulated)" if tb.get("simulated", rec.get("simulated")) else ""
+    return (f"<table class='time'><thead><tr><th class='l'>Where the time went{sim}</th>{head}"
+            f"<th>Total<span class='lim'>min</span></th><th class='l'>Share</th></tr></thead><tbody>"
+            + "".join(body) + "</tbody></table>"
+            f"<p class='tnote'>Arm motion is {arm_share:.0f}% of the rack time. {E(tb.get('note', TIME_NOTE))}</p>")
+
+
 def decisions(rec: dict) -> str:
     items = []
     for d in rec.get("agent_decisions", []):
@@ -212,6 +251,8 @@ def render(rec: dict, raw: bytes | None = None) -> str:
 <h2>Measured against limits</h2>
 {table}
 {'<ul style="font-size:8.3pt;margin:1.5mm 0 0;padding-left:5mm">' + note_html + '</ul>' if notes else ''}
+<h2>Time per rack</h2>
+{time_table(rec)}
 <h2>Agent decisions and reasons</h2>
 {decisions(rec)}
 <div class="sign"><p><b>Engineer sign-off.</b> {E(so.get('note', 'A commissioning engineer must review and sign.'))}

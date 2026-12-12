@@ -92,7 +92,7 @@ python -m pytest -q                           # 46 tests
 python -m scripts.render_rack_video           # demo/rack_commissioning.mp4 and .gif (needs ffmpeg)
 ```
 
-`run_rack` writes `demo/rack_commissioning_record.json` and `demo/rack_commissioning_summary.md` (use `--out` to write elsewhere). `python -m scripts.render_record <record.json>` turns a record into a one page HTML report for an engineer to review, print and sign: each value against its limit, the agent's decisions with reasons, an empty sign-off box and the record's SHA-256 ([example with a leak stop](demo/rack_commissioning_record.html), [all-pass example](demo/clean/rack_commissioning_record.html) from `run_rack --clean`; download and open in a browser). The fluid model is seeded: same seed, same result.
+`run_rack` writes `demo/rack_commissioning_record.json` and `demo/rack_commissioning_summary.md` (use `--out` to write elsewhere). `python -m scripts.render_record <record.json>` turns a record into a one page HTML report for an engineer to review, print and sign: each value against its limit, the agent's decisions with reasons, where the rack's time went per port (arm motion, rig checks, fluid dwell; simulated), an empty sign-off box and the record's SHA-256 ([example with a leak stop](demo/rack_commissioning_record.html), [all-pass example](demo/clean/rack_commissioning_record.html) from `run_rack --clean`; download and open in a browser). The fluid model is seeded: same seed, same result.
 
 ## Results from the last run
 

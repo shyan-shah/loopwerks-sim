@@ -26,6 +26,37 @@ def port_record(run, truth_hidden: bool = True) -> dict:
             "steps": [dict(s) for s in run.steps]}
 
 
+FLUID_STEPS = ("fill", "flush", "purge", "pressure_hold", "leak_check")
+TIME_NOTE = ("Simulated time, not measured. arm = arm motion to couple and uncouple; checks = dry check before fill "
+             "and drain after the record; fluid = fill, flush, purge, pressure hold and leak check dwell; other = "
+             "time on the rack clock outside any port step (uncoupling after a failure, a rack stop).")
+
+
+def port_time(port: dict) -> dict:
+    """Seconds per category for one port, from the step durations in the record."""
+    t = {"arm_s": 0.0, "checks_s": 0.0, "fluid_s": 0.0}
+    for s in port.get("steps", []):
+        m = s.get("measured", {})
+        dur, arm = float(m.get("duration_s", 0)), float(m.get("arm_motion_s", 0))
+        if s["step"] in FLUID_STEPS:
+            t["fluid_s"] += dur
+        else:
+            t["arm_s"] += arm
+            t["checks_s"] += dur - arm
+    t = {k: round(v, 1) for k, v in t.items()}
+    t["total_s"] = round(t["arm_s"] + t["checks_s"] + t["fluid_s"], 1)
+    return t
+
+
+def time_breakdown(ports: list[dict], clock_s: float) -> dict:
+    """Where the rack's time went, per port and in total. The success measure in a pilot is time per rack."""
+    per = {str(p["port"]): port_time(p) for p in ports if p.get("steps")}
+    tot = {k: round(sum(v[k] for v in per.values()), 1) for k in ("arm_s", "checks_s", "fluid_s")}
+    tot["other_s"] = round(max(0.0, clock_s - sum(tot.values())), 1)
+    tot["total_s"] = round(clock_s, 1)
+    return {"simulated": True, "note": TIME_NOTE, "per_port": per, "total": tot}
+
+
 def rack_record(rack: dict, runs: list, decisions: list[dict], status: str, stop_reason: str,
                 clock_s: float, executor: dict, seed: int) -> dict:
     ports = [port_record(r) for r in runs]
@@ -45,7 +76,8 @@ def rack_record(rack: dict, runs: list, decisions: list[dict], status: str, stop
                    "ports_passed": sum(1 for p in ports if p["result"] == "pass"),
                    "ports_failed": sum(1 for p in ports if p["result"] == "fail"),
                    "ports_not_run": sum(1 for p in ports if p["result"] == "not_run"),
-                   "simulated_duration_s": round(clock_s, 1)},
+                   "simulated_duration_s": round(clock_s, 1),
+                   "time_breakdown": time_breakdown(ports, clock_s)},
         "ports": ports,
         "agent_decisions": decisions,
         "agent_mode": SCRIPTED_MODE,
@@ -88,6 +120,10 @@ def validate(rec: dict) -> list[str]:
             errs.append(f"agent_mode must start with 'scripted' or 'live', got {mode!r}")
         elif mode.startswith("live") and not rec["agent_decisions"]:
             errs.append("a live agent run must record the model's decisions")
+    tb = rec["result"].get("time_breakdown")
+    if tb is not None:
+        if sum(tb["total"][k] for k in ("arm_s", "checks_s", "fluid_s")) > tb["total"]["total_s"] + 0.5:
+            errs.append("time breakdown is longer than the rack clock")
     if rec["sign_off"]["by"] is not None:
         errs.append("the rig must not sign off")
     return errs
