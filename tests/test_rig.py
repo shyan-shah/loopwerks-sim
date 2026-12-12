@@ -290,6 +290,18 @@ def test_sysid_recovers_the_backlash_and_sees_added_latency_on_the_sim():
     assert fits[(1.0, 3)]["delay_ms"] - fits[(0.0, 0)]["delay_ms"] >= 15     # 30 ms added, 20 ms samples
 
 
+def test_encoder_side_decides_whether_sysid_and_the_camera_see_the_play():
+    from hw import sysid as S
+    from sim.so101_rack import So101RackArm
+    io = S.SimJoints(encoder="motor", backlash_deg=0.5, latency_ticks=0)
+    assert abs(S.identify(io, io.q.copy(), joints=[2], amps_deg=(2.0,))[0]["fit"]["backlash_deg"]) < 0.05
+    errs = {}
+    for enc in ("motor", "output"):
+        arm = So101RackArm(seed=3, detect="camera", backlash_deg=0.5, encoder=enc)
+        errs[enc] = max(max(abs(e) for e in arm.locate(p)[1]["detect_err_mm"][1:]) for p in (2, 3))
+    assert errs["output"] < 0.5 < errs["motor"]
+
+
 def test_sysid_on_the_real_arm_path_sends_nothing_in_dry_run():
     import numpy as np
 
@@ -326,6 +338,29 @@ def test_report_shows_every_value_against_its_limit_and_leaves_sign_off_empty():
     assert "first pressure hold did not pass" in page           # port 2's retry is explained, not hidden
     assert "Accept with conditions" in page and "Signature" in page
     assert "<script" not in page
+
+
+def test_report_marks_a_clean_rack_pass_and_a_failed_connect_by_the_records_own_verdict():
+    import re
+
+    from scripts.render_record import render
+    clean, _l, _c = asyncio.run(run(7, faults={}, verbose=False))
+    page = render(clean)
+    assert "badge pass" in page and "<td class='bad'>" not in page
+
+    rec = __import__("copy").deepcopy(clean)                 # port 2 connect missed by angle, not by distance
+    s = rec["ports"][1]["steps"][0]
+    s.update(ok=False, check="connect:align", reason="Coupling 1.0 mm and 3.4 deg from the port.")
+    s["measured"]["align_deg"] = 3.4
+    rec["ports"][1].update(result="fail", steps=[s], failure={"step": "connect", "reason": s["reason"]})
+    page = render(rec)
+    assert re.findall(r"<td class='bad'>([^<]+)</td>", page) == [f"{s['measured']['align_mm']:.3g} / 3.4"]
+    assert "Port 2 failed at connect" in page
+
+    s["measured"] = {"duration_s": 130}                       # a timeout: no value to colour, reason still shown
+    s.update(check="connect:timeout", reason="connect took 130 s; timeout is 120 s.")
+    page = render(rec)
+    assert "connect:timeout" in page and "timeout is 120 s" in page
 
 
 def test_full_rack_run_on_so101_matches_the_modelled_arm_outcome():

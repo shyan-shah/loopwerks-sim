@@ -53,7 +53,10 @@ class StubClient:
                    for r in (last if isinstance(last, list) else []) if r.get("type") == "tool_result"]
         self.seen.extend(results)
         blocks = []
-        for name, inp in self.policy(results):
+        calls = self.policy(results)
+        if calls and isinstance(calls[0], str):           # optional text first: what the model says it is doing
+            blocks.append(NS(type="text", text=calls.pop(0)))
+        for name, inp in calls:
             self.n += 1
             blocks.append(NS(type="tool_use", id=f"toolu_{self.n}", name=name, input=inp))
         return _Stream(NS(content=blocks, stop_reason="tool_use" if blocks else "end_turn"))
@@ -132,6 +135,33 @@ def test_live_loop_refuses_every_illegal_move_and_the_record_matches_the_scripte
     assert not validate(rec)
     assert submitted["status"] == rec["result"]["status"] == "stopped"
     assert [p["result"] for p in rec["ports"]] == ["pass", "pass", "fail", "not_run"]
+
+
+def test_run_rack_live_path_records_the_models_reasons_and_its_agent_mode():
+    from scripts.run_rack import run
+    s = {"port": 1, "i": 0}
+
+    def policy(results):
+        r = results[-1] if results else {}
+        if r.get("stopped"):
+            return [("submit_record", {"status": "stopped", "summary": "Port 3 leaked; rack stopped."})]
+        if "step" in r:
+            if not r["ok"] and r["repeat_purge_allowed"]:
+                return ["Air still trapped on port 2: one extended purge.", ("repeat_purge", {"port": s["port"]})]
+            if not r["ok"] and r["stop_rack"]:
+                return ["Port 3 is leaking. Stopping the rack.", ("stop_rack", {"reason": r["reason"]})]
+            if r["ok"] and not (r["step"] == "purge" and STEPS[s["i"]] == "pressure_hold"):
+                s["i"] += 1
+        if s["i"] == len(STEPS):
+            s["port"], s["i"] = s["port"] + 1, 0
+        return [("run_step", {"port": s["port"], "step": STEPS[s["i"]]})]
+
+    rec, _log, _ctx = asyncio.run(run(7, verbose=False, live=True, client=StubClient(policy)))
+    assert not validate(rec) and rec["result"]["status"] == "stopped"
+    assert rec["agent_mode"].startswith("live")
+    notes = [d.get("note", "") for d in rec["agent_decisions"]]
+    assert "Air still trapped on port 2: one extended purge." in notes
+    assert "Port 3 is leaking. Stopping the rack." in notes
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])

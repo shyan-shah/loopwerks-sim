@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 async def run(seed: int = 7, faults: dict | None = None, arm=None, verbose: bool = True, on_event=None,
-              live: bool = False):
+              live: bool = False, client=None):
     """live=True drives the agent with Claude through agents.core.LiveRunner (needs ANTHROPIC_API_KEY); the model's
     messages go into the record as its decisions, since the live agent has no scripted notes."""
     log: list[dict] = []
@@ -51,7 +51,7 @@ async def run(seed: int = 7, faults: dict | None = None, arm=None, verbose: bool
     holder["ctx"] = ctx
     if live:
         from agents.core import LiveRunner, model_name
-        await LiveRunner().run(A.AGENT, ctx, max_turns=80)
+        await LiveRunner(client).run(A.AGENT, ctx, max_turns=80)
         ctx.outputs["record"]["agent_mode"] = f"live ({model_name()})"
     else:
         await run_scripted(A.AGENT, ctx)

@@ -15,10 +15,11 @@
     "miss_mm_p95": 0.4,
     "miss_mm_max": 0.64
   },
-  "servo_model": {
+  "servo_model_motor_encoder": {
     "servo": {
       "backlash_deg": 0.5,
-      "latency_ticks": 1
+      "latency_ticks": 1,
+      "encoder": "motor"
     },
     "trials": 40,
     "manifold_offset_mm": 5.0,
@@ -30,5 +31,22 @@
     "miss_mm_median": 1.59,
     "miss_mm_p95": 2.96,
     "miss_mm_max": 4.0
+  },
+  "servo_model_output_encoder": {
+    "servo": {
+      "backlash_deg": 0.5,
+      "latency_ticks": 1,
+      "encoder": "output"
+    },
+    "trials": 40,
+    "manifold_offset_mm": 5.0,
+    "marker_found": 40,
+    "engaged": 40,
+    "success_pct": 100.0,
+    "detect_err_mm_median": 0.1,
+    "detect_err_mm_p95": 0.16,
+    "miss_mm_median": 1.38,
+    "miss_mm_p95": 2.01,
+    "miss_mm_max": 2.08
   }
 }

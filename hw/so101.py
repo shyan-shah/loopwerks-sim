@@ -5,8 +5,9 @@ Same interface as sim.so101_rack.So101RackArm, so rig/agent.py runs on it unchan
 
 How it finds the ports (v0, no camera): teach them. With torque off, put the coupling nose on each port by hand
 and record the joint angles (python -m hw.teach_ports). Forward kinematics of the MuJoCo model turns those into
-port positions in the base frame. A camera and markers can replace teaching later; the tolerance sweep
-(scripts/tolerance_sweep.py) says detection must be within about 3 mm per axis for the 4 mm engage tolerance.
+port positions in the base frame. A camera and markers can replace teaching later (sim/port_vision.py does it in
+simulation); the tolerance sweep (scripts/tolerance_sweep.py) says detection must be within about 2 mm per axis
+for the 4 mm engage tolerance once backlash is counted.
 
 What align_mm means here: the distance between the nose position from the arm's own encoders (forward
 kinematics) and the taught port. That is a proxy, not ground truth. The ground truth that the coupling sealed is

@@ -18,28 +18,34 @@ from pathlib import Path
 
 E = html.escape
 
-# (step, label, unit, how to read the measured value, how to judge it against the limits, limit text)
+# (step, label, unit, measured value, judge against the limits, limit text, the record's check ids for this column)
 CHECKS = [
-    ("connect", "Alignment", "mm", lambda m, L: m.get("align_mm"),
-     lambda v, L: v <= L["align_mm_max"], lambda L: f"&le; {L['align_mm_max']:g}"),
+    ("connect", "Alignment", "mm / deg",
+     lambda m, L: None if m.get("align_mm") is None else (m["align_mm"], m["align_deg"]),
+     lambda v, L: v[0] <= L["align_mm_max"] and v[1] <= L["align_deg_max"],
+     lambda L: f"&le; {L['align_mm_max']:g} / {L['align_deg_max']:g}", {"connect:align"}),
     ("connect", "Dry check drop", "mbar", lambda m, L: m.get("dry_drop_mbar"),
-     lambda v, L: v <= L["dry_drop_mbar_max"], lambda L: f"&le; {L['dry_drop_mbar_max']:g}"),
+     lambda v, L: v <= L["dry_drop_mbar_max"], lambda L: f"&le; {L['dry_drop_mbar_max']:g}", {"connect:dry_check"}),
     ("fill", "Fill volume", "% nominal",
      lambda m, L: None if m.get("volume_in_l") is None else 100 * m["volume_in_l"] / L["nominal_volume_l"],
      lambda v, L: 100 * L["volume_ratio_min"] <= v <= 100 * L["volume_ratio_max"],
-     lambda L: f"{100 * L['volume_ratio_min']:g} to {100 * L['volume_ratio_max']:g}"),
+     lambda L: f"{100 * L['volume_ratio_min']:g} to {100 * L['volume_ratio_max']:g}",
+     {"fill:volume_high", "fill:volume_low"}),
     ("flush", "Flush flow", "l/min", lambda m, L: m.get("flow_lpm"),
-     lambda v, L: v >= L["flow_lpm_min"], lambda L: f"&ge; {L['flow_lpm_min']:g}"),
+     lambda v, L: v >= L["flow_lpm_min"], lambda L: f"&ge; {L['flow_lpm_min']:g}", {"flush:flow_low"}),
     ("purge", "Flow ripple", "%", lambda m, L: m.get("final_ripple_pct"),
-     lambda v, L: v <= L["ripple_pct_max"], lambda L: f"&le; {L['ripple_pct_max']:g}"),
+     lambda v, L: v <= L["ripple_pct_max"], lambda L: f"&le; {L['ripple_pct_max']:g}", {"purge:not_converged"}),
     ("pressure_hold", "Loop compliance", "ml/bar", lambda m, L: m.get("compliance_ml_per_bar"),
-     lambda v, L: v <= L["compliance_ml_per_bar_max"], lambda L: f"&le; {L['compliance_ml_per_bar_max']:g}"),
+     lambda v, L: v <= L["compliance_ml_per_bar_max"], lambda L: f"&le; {L['compliance_ml_per_bar_max']:g}",
+     {"pressure_hold:compliance_high"}),
     ("pressure_hold", "Hold drop, temp. corrected", "mbar", lambda m, L: m.get("compensated_drop_mbar"),
-     lambda v, L: v <= L["compensated_drop_mbar_max"], lambda L: f"&le; {L['compensated_drop_mbar_max']:g}"),
+     lambda v, L: v <= L["compensated_drop_mbar_max"], lambda L: f"&le; {L['compensated_drop_mbar_max']:g}",
+     {"pressure_hold:compensated_drop"}),
     ("leak_check", "Leak rate", "ml/min", lambda m, L: m.get("leak_rate_ml_min"),
-     lambda v, L: v <= L["leak_rate_ml_min_max"], lambda L: f"&le; {L['leak_rate_ml_min_max']:g}"),
+     lambda v, L: v <= L["leak_rate_ml_min_max"], lambda L: f"&le; {L['leak_rate_ml_min_max']:g}",
+     {"leak_check:leak_rate"}),
     ("leak_check", "Leak sensor", "", lambda m, L: m.get("leak_sensor_wet"),
-     lambda v, L: v is False, lambda L: "dry"),
+     lambda v, L: v is False, lambda L: "dry", {"leak_check:leak_sensor"}),
 ]
 
 CSS = """
@@ -93,6 +99,8 @@ code { font-family: Consolas, "DejaVu Sans Mono", monospace; font-size: 6.8pt; }
 
 
 def _fmt(v) -> str:
+    if isinstance(v, tuple):
+        return " / ".join(_fmt(x) for x in v)
     if v is True:
         return "wet"
     if v is False:
@@ -125,25 +133,39 @@ def port_rows(rec: dict) -> tuple[str, list[str]]:
     for p in rec["ports"]:
         last = final_steps(p)
         cells = []
-        for step, _label, _u, get, judge, _lt in CHECKS:
+        for step, _label, _u, get, judge, _lt, checks in CHECKS:
             s = last.get(step)
             v = get(s["measured"], limits[step]) if s else None
+            failed_here = bool(s) and not s["ok"] and s["check"] in checks     # the record's own verdict
             if v is None:
-                cells.append("<td class='na'>&ndash;</td>" if s is None else "<td class='na'>n/a</td>")
+                cls = "bad" if failed_here else "na"
+                cells.append(f"<td class='{cls}'>{'n/a' if s else '&ndash;'}</td>")
                 continue
-            ok = judge(v, limits[step])
+            ok = judge(v, limits[step]) and not failed_here
             cells.append(f"<td class='{'ok' if ok else 'bad'}'>{_fmt(v)}</td>")
-        retried = [s for s in p.get("steps", []) if not s["ok"] and s is not last.get(s["step"])]
-        for s in retried:
-            notes.append(f"Port {p['port']}: first {s['step'].replace('_', ' ')} did not pass "
-                         f"({E(s['reason'].rstrip('.'))}). "
-                         "Repeated after an extended purge; the table shows the repeat.")
+        for s in p.get("steps", []):
+            if s["ok"]:
+                continue
+            what = s["step"].replace("_", " ")
+            if s is not last.get(s["step"]):
+                notes.append(f"Port {p['port']}: first {what} did not pass ({E(s['reason'].rstrip('.'))}). "
+                             "Repeated after an extended purge; the table shows the repeat.")
+            else:
+                notes.append(f"<b>Port {p['port']} failed at {what}</b> ({E(s['check'])}): {E(s['reason'])}")
+        if p["result"] == "fail" and not any(not s["ok"] for s in p.get("steps", [])) and p.get("failure"):
+            f = p["failure"]
+            notes.append(f"<b>Port {p['port']} failed at {E(str(f.get('step')))}</b>: {E(str(f.get('reason')))}")
+        if p["result"] == "not_run" and p.get("note"):
+            notes.append(f"Port {p['port']}: {E(p['note'])}")
+        mins = sum(s["measured"].get("duration_s", 0) for s in p.get("steps", [])) / 60
         res = p["result"]
-        purge = f"{p.get('purges', 0)}"
         rows.append(f"<tr><td class='l'><b>{p['port']}</b></td><td><span class='res {E(res)}'>{E(res.replace('_', ' '))}"
-                    f"</span></td><td>{purge}</td>{''.join(cells)}</tr>")
-    table = ("<table><thead><tr><th class='l'>Port</th><th>Result</th><th>Purges</th>" + head + "</tr></thead><tbody>"
-             + "".join(rows) + "</tbody></table>")
+                    f"</span></td><td>{p.get('purges', 0)}</td>{''.join(cells)}"
+                    f"<td>{f'{mins:.1f}' if p.get('steps') else '&ndash;'}</td></tr>")
+    timeouts = ", ".join(f"{s.replace('_', ' ')} {limits[s]['timeout_s']} s" for s in rec["procedure"]["steps"])
+    notes.append(f"Every step also has a timeout, checked by the rig: {timeouts}.")
+    table = ("<table><thead><tr><th class='l'>Port</th><th>Result</th><th>Purges</th>" + head +
+             "<th>Port time<span class='lim'>min</span></th></tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
     return table, notes
 
 

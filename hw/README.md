@@ -16,7 +16,7 @@ python -m scripts.run_rig --board /dev/ttyUSB0 --arm /dev/ttyACM0 --live
 | `rig_link.py` | Host side of the board protocol (`loopwerks-rig/0`, newline JSON over USB serial) and `HwFluid`, which turns each step into the measurements `rig/sequence.py` checks |
 | `metrics.py` | Raw traces to measurements: the same formulas as `rig/fluid.py` |
 | `mock_board.py` | In-process board driven by the sim's hidden faults. Same protocol, same trips |
-| `../firmware/rig_v0/rig_v0.ino` | ESP32 firmware: pump, valves, sensors and the hard safety layer. Not yet compiled |
+| `../firmware/rig_v0/rig_v0.ino` | ESP32 firmware: pump, valves, sensors and the hard safety layer. Not yet compiled. `platformio.ini` beside it: `pio run -d firmware/rig_v0` from PowerShell or cmd (the pioarduino toolchain installer refuses to run from Git Bash/MSYS) |
 
 ## Where the safety lives
 
@@ -36,7 +36,7 @@ Arm (SO-ARM 101 follower):
 4. Print the coupling head holder, close the jaws on it, then `python -m hw.teach_ports --port <port>`.
 5. `python -m scripts.run_rig --arm <port>` (dry run) and read the logged joint targets. Then `--live` with the e-stop in hand, fluid lines disconnected.
 6. System identification for the sim: `python -m hw.sysid --arm <port>` prints the schedule (dry run); add `--live` to run it, e-stop in hand, coupling off. Steps of 1, 2 and 4 deg per joint, logged at 50 Hz; it fits backlash, static gain, apparent delay and time constant and writes the log to `runs/sysid.json`. Set `BACKLASH_DEG` and `LATENCY_TICKS` in `sim/so101_rack.py` from the fit and rerun `scripts/tolerance_sweep.py`. On the sim it recovers planted backlash to within 0.05 deg; delay resolves to about one 20 ms sample. It reads the servo's own encoder, so play outside the encoder (loose horn, flexing printed link) needs an outside reference: a dial gauge, or the wrist camera on a fixed marker.
-7. Check where the STS3215 encoder sits. If it reads the output shaft (expected), the sim's camera pose error from backlash (`wrist_cam_pose_from_encoders`, which reads the motor side) is pessimistic; switch it to the read joint position.
+7. Check where the STS3215 encoder sits: put a dial gauge on a link, step the joint through the play and compare with the reading. If the reading follows the link (output shaft encoder, expected), set `ENCODER = "output"` in `sim/so101_rack.py`: the camera sweep then gives 0.2 mm detection error instead of 2.2 mm. If it reads the motor side, `hw/sysid.py` will report about zero backlash and the play has to be measured with the gauge.
 
 Board:
 

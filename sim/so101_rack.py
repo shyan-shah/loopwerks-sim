@@ -20,6 +20,11 @@ Choices, stated plainly:
   settles up to half the play short of the command, on the side it came from. The starting side of the play is
   seeded. This is kinematic hysteresis only: gravity pressing a link against one side of the play is not modelled.
 - Bus latency [ASSUMPTION, default one 10 ms control tick]: a command written at tick k reaches the servos at k + 1.
+- Where the joint reading comes from (encoder="motor" by default, the pessimistic case): the servo side of the play,
+  so the host cannot see the play and the camera pose computed from the readings carries it. encoder="output": the
+  link side, as an encoder on the servo's output shaft would read; the host then knows where its camera is. In both
+  cases the link still stops short by the play (the servo's own loop is not modelled), so positioning stays
+  pessimistic. hw/sysid.py reads the same reading, so on the motor setting it sees no backlash at all.
 - Port detection, two modes. "uniform" (default, fast): the commanded port position is the truth plus a seeded error,
   uniform up to 1.5 mm per axis. "camera": an ArUco marker beside each port, the wrist camera image rendered by
   MuJoCo, cv2.aruco and solvePnP (sim/port_vision.py), with the camera pose from the encoder readings. In both modes
@@ -51,6 +56,7 @@ STANDOFF = 0.04
 DETECT_ERR = 0.0015
 BACKLASH_DEG = 0.5                    # total play per arm joint [ASSUMPTION until system identification]
 LATENCY_TICKS = 1                     # bus delay in control ticks [ASSUMPTION]
+ENCODER = "motor"                     # which side of the play the joint reading comes from [ASSUMPTION, see below]
 NOSE = 0.030                          # coupling nose tip 30 mm past the fingertip frame
 READY = np.array([0.34, 0.0, 0.16])
 
@@ -123,7 +129,10 @@ class So101RackSim:
 
     def __init__(self, on_frame: Callable | None = None, frame_dt: float = 1 / 30,
                  backlash_deg: float = BACKLASH_DEG, latency_ticks: int = LATENCY_TICKS, seed: int = 0,
-                 manifold_offset=(0.0, 0.0, 0.0)):
+                 manifold_offset=(0.0, 0.0, 0.0), encoder: str = ENCODER):
+        if encoder not in ("motor", "output"):
+            raise ValueError(encoder)
+        self.encoder = encoder
         self.manifold_offset = np.asarray(manifold_offset, float)
         m = self.model = build_spec(self.manifold_offset).compile()
         self._renderer = None
@@ -250,11 +259,15 @@ class So101RackSim:
         self._renderer.update_scene(self.data, camera="wrist_cam")
         return self._renderer.render().copy()
 
+    def joint_reading(self) -> np.ndarray:
+        """What the host reads back for the arm joints: the servo side or the link side of the play."""
+        return (self.q_horn if self.encoder == "motor" else self.data.qpos[ARM]).copy()
+
     def wrist_cam_pose_from_encoders(self) -> tuple[np.ndarray, np.ndarray]:
-        """Camera pose by forward kinematics of what the encoders read (the horn side of the gears), as the host
-        would compute it. With backlash the true camera sits a little elsewhere: that is part of the error."""
+        """Camera pose by forward kinematics of the joint readings, as the host would compute it. On the motor
+        setting the true camera sits a little elsewhere because of the play: that is part of the error."""
         m, d = self.model, self.ik_data
-        d.qpos[ARM] = self.q_horn
+        d.qpos[ARM] = self.joint_reading()
         mujoco.mj_kinematics(m, d)
         mujoco.mj_comPos(m, d)
         mujoco.mj_camlight(m, d)
@@ -283,7 +296,7 @@ class So101RackArm:
 
     def __init__(self, seed: int = 7, on_frame: Callable | None = None, detect_err: float = DETECT_ERR,
                  backlash_deg: float = BACKLASH_DEG, latency_ticks: int = LATENCY_TICKS, detect: str = "uniform",
-                 manifold_offset=(0.0, 0.0, 0.0)):
+                 manifold_offset=(0.0, 0.0, 0.0), encoder: str = ENCODER):
         """detect="uniform": the port position is the truth plus a seeded uniform error up to detect_err per axis.
         detect="camera": the arm moves to a look pose in front of the nominal port, renders the wrist camera,
         finds the port's ArUco marker and uses that estimate (sim/port_vision.py)."""
@@ -293,7 +306,7 @@ class So101RackArm:
         self.rng = np.random.default_rng(seed)
         self.detect_err, self.detect = detect_err, detect
         self.sim = So101RackSim(on_frame=on_frame, backlash_deg=backlash_deg, latency_ticks=latency_ticks, seed=seed,
-                                manifold_offset=manifold_offset)
+                                manifold_offset=manifold_offset, encoder=encoder)
         self.skills: list[dict] = []
         self.port = None
 
@@ -386,6 +399,7 @@ class So101RackArm:
                 "arm": "SO-ARM 101 (Menagerie robotstudio_so101)", "motion_s": round(self.sim.t, 1),
                 "servo_model": {"backlash_deg": round(float(np.degrees(2 * self.sim.half_play)), 3),
                                 "latency_ticks": self.sim.latency_ticks, "control_dt_s": CONTROL_DT,
+                                "joint_reading": f"{self.sim.encoder} side of the play",
                                 "source": "assumed, not yet identified on the real arm"},
                 "port_detection": ("wrist camera, ArUco markers, rendered images" if self.detect == "camera"
                                    else f"truth plus uniform error up to {self.detect_err * 1000:g} mm per axis"),

@@ -39,18 +39,19 @@ MAX_AMP_DEG = 5.0
 
 # ---- the two backends ------------------------------------------------------------------------------------
 class SimJoints:
-    """The SO-101 sim. read() gives the link side joint position, as an output shaft encoder would."""
+    """The SO-101 sim. read() is the sim's joint reading; encoder="output" (the default here) reads the link side,
+    as an encoder on the servo's output shaft would. With encoder="motor" the play is invisible and the fit says 0."""
     live = True
 
-    def __init__(self, **servo):
+    def __init__(self, encoder: str = "output", **servo):
         from sim.so101_rack import CONTROL_DT, So101RackSim
-        self.s = So101RackSim(**servo)
+        self.s = So101RackSim(encoder=encoder, **servo)
         self.ticks = int(round(1 / RATE_HZ / CONTROL_DT))
         self.sub = int(round(CONTROL_DT / self.s.model.opt.timestep))
         self.q = self.s.q_cmd.copy()
 
     def read(self) -> np.ndarray:
-        return self.s.data.qpos[:5].copy()
+        return self.s.joint_reading()
 
     def write(self, q: np.ndarray) -> None:
         self.q = np.asarray(q, float)

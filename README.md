@@ -4,7 +4,7 @@
 
 ![Rack commissioning in MuJoCo: the arm couples to each manifold port, the agent runs the sequence and stops the rack on a leak at port 3](demo/rack_commissioning.gif)
 
-![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 42 tests, a few seconds on a laptop.
+![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 45 tests, a few seconds on a laptop.
 
 **Everything here is a simulation.** No rig, rack or sensor exists yet. The fluid model is uncalibrated and the limits are illustrative values for a desktop rig, not from a standard or a customer specification. This is the simulation side of [Loopwerks](https://loopwerks.com).
 
@@ -68,7 +68,7 @@ The agent chooses only among the moves the state machine allows:
 
 Limits are checked in `rig/sequence.py` by plain code, not by the agent. A wrong choice by the agent comes back as an error, never as a wrong record. The agent never signs off a rack.
 
-**Agent mode, honestly.** Every run so far, including the one below, used the scripted policy in `rig/agent.py`. No language model call was made. The same agent is defined with a system prompt and tools for a Claude tool-use loop (`agents/core.py`); `python -m scripts.run_rack --live` runs it (needs `ANTHROPIC_API_KEY`), but no live run has been made yet. What is tested is the loop itself, with a stubbed client in place of the model (`tests/test_live_loop.py`): one stub tries every kind of illegal move (steps out of order, a second port while one is open, a hold again without the purge, a stop with nothing in the stop set, a pass on a stopped rack) and each comes back as an error with nothing changed; a seeded random stub throws hundreds of arbitrary tool calls and the steps that actually run always follow the sequence. Those tests found and closed two gaps in the state machine: a hold could be repeated without the extended purge, and an extended purge was accepted straight after a normal one.
+**Agent mode, honestly.** Every run so far, including the one below, used the scripted policy in `rig/agent.py`. No language model call was made. The same agent is defined with a system prompt and tools for a Claude tool-use loop (`agents/core.py`); `python -m scripts.run_rack --live` is written to run it (needs `ANTHROPIC_API_KEY` and `pip install anthropic`), but it has never been run against the API, and the request options in `agents/core.py` have not been checked against a current SDK. What is tested is the loop itself, with a stubbed client in place of the model (`tests/test_live_loop.py`): one stub tries every kind of illegal move (steps out of order, a second port while one is open, a hold again without the purge, a stop with nothing in the stop set, a pass on a stopped rack) and each comes back as an error with nothing changed; a seeded random stub throws hundreds of arbitrary tool calls and the steps that actually run always follow the sequence. Those tests found and closed two gaps in the state machine: a hold could be repeated without the extended purge, and an extended purge was accepted straight after a normal one.
 
 **Hard safety (PLANNED).** On the real rig the hard limits will sit in a layer the agent cannot command: a mechanical relief valve, a pressure switch that cuts the pump supply, leak sensors on a separate safety microcontroller, and an e-stop. None of that is modelled here.
 
@@ -88,7 +88,7 @@ python -m scripts.run_rack --mujoco           # Rizon 4 in MuJoCo does every con
 python -m scripts.run_rack --arm so101        # SO-ARM 101 in MuJoCo, desktop scale
 python -m scripts.tolerance_sweep             # SO-101 connect success against detection error
 python -m scripts.run_rig                     # hardware code path, dry-run arm + mock board
-python -m pytest -q                           # 42 tests
+python -m pytest -q                           # 45 tests
 python -m scripts.render_rack_video           # demo/rack_commissioning.mp4 and .gif (needs ffmpeg)
 ```
 
@@ -131,9 +131,10 @@ With the assumed servo model the arm alone uses up to about 1.4 mm of the 4 mm e
 | Servo | Marker found | Connect success | Detection error p95 | Miss p95 | Miss max |
 |---|---|---|---|---|---|
 | ideal | 40/40 | 100 % | 0.2 mm | 0.4 mm | 0.6 mm |
-| 0.5 deg backlash, 1 tick latency | 40/40 | 100 % | 2.2 mm | 3.0 mm | 4.0 mm |
+| 0.5 deg backlash, 1 tick latency, joint reading on the motor side of the play | 40/40 | 100 % | 2.2 mm | 3.0 mm | 4.0 mm |
+| same, joint reading on the output side | 40/40 | 100 % | 0.2 mm | 2.0 mm | 2.1 mm |
 
-The vision itself is good to about 0.2 mm in simulation; with backlash, the error comes from the arm not knowing exactly where its own camera is. That case is pessimistic: the sim puts the play outside the encoder, and if the STS3215 encoder reads the output shaft, as expected, most of it would be visible to the host. `hw/sysid.py` will tell. The worst connect sat right at the 4 mm limit, so on the real arm the next steps are a second look from the standoff and approaching every pose from the same side to take up the play. Rendered images are cleaner than a real webcam's: no lens distortion, blur or glare, and the hand-eye calibration is taken as exact. The SO-101 rack run in `demo/so101/` uses camera detection. The full rack run on the SO-101 reaches the same verdicts as the Rizon run ([summary](demo/so101/rack_commissioning_summary.md)).
+The vision itself is good to about 0.2 mm in simulation. What matters is which side of the gear play the joint reading comes from. If the host reads the motor side, it does not know exactly where its own camera is, detection error grows to 2.2 mm and the worst connect sits right at the 4 mm limit. If it reads the link side, as an encoder on the servo's output shaft would, detection stays at 0.2 mm and the remaining miss is the approach itself stopping short by the play. The STS3215 is expected to read its output shaft; `hw/sysid.py` and a dial gauge on the real arm will settle it. Either way the next steps are a second look from the standoff and approaching every pose from the same side to take up the play. Rendered images are cleaner than a real webcam's: no lens distortion, blur or glare, and the hand-eye calibration is taken as exact. The SO-101 rack run in `demo/so101/` uses camera detection. The full rack run on the SO-101 reaches the same verdicts as the Rizon run ([summary](demo/so101/rack_commissioning_summary.md)).
 
 ## Hardware layer (written, not yet run on hardware)
 
@@ -145,10 +146,10 @@ The vision itself is good to about 0.2 mm in simulation; with backlash, the erro
 |---|---|
 | 7 step state machine with limits, timeouts and stop rules | Desktop rig v0 hardware: SO-ARM 101, a mock manifold, small pump, valves and sensors (arms ordered; nothing else built). Its software is written: see `hw/` |
 | Rizon 4 and SO-ARM 101 in MuJoCo coupling to four ports, alignment from the physics | Fitting the SO-101 servo model (backlash, delay; assumed values in the sim today) from system identification on the real arm |
-| Hardware layer and ESP32 firmware with a latched safety layer, run against a mock board | First run on the real board and arm; firmware not yet compiled |
+| Hardware layer and ESP32 firmware with a latched safety layer, run against a mock board | First run on the real board and arm; firmware not yet compiled (a PlatformIO project is in `firmware/rig_v0/`; the first build attempt stopped at the toolchain install) |
 | Lumped fluid model with hidden faults and temperature compensation | Calibrating the fluid model against measured traces |
 | Scripted Commissioning Agent and a validated record | A live Claude run on the rack scenario |
-| 42 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
+| 45 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
 | | Force control of the coupling. There is no contact force model of the latch in this sim |
 
 ## Roadmap
