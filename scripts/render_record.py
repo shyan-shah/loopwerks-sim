@@ -16,7 +16,7 @@ import html
 import json
 from pathlib import Path
 
-from rig.record import TIME_NOTE, time_breakdown
+from rig.record import time_breakdown
 
 E = html.escape
 
@@ -87,7 +87,8 @@ td.na { color: #9aa3ad; }
 ol.dec { margin: 0; padding-left: 5mm; font-size: 8.8pt; }
 ol.dec li { margin-bottom: 1.2mm; }
 .t { color: #5b6573; font-variant-numeric: tabular-nums; }
-.sign { border: 1.5px solid #1b1f24; border-radius: 1.5mm; padding: 3mm 4mm; margin-top: 4mm; }
+.sign { border: 1.5px solid #1b1f24; border-radius: 1.5mm; padding: 3mm 4mm; margin-top: 4mm; break-inside: avoid; }
+table.time, .tnote { break-inside: avoid; }
 .sign p { margin: 0 0 2.5mm; font-size: 8.5pt; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 4mm 8mm; }
 .field { border-bottom: 1px solid #1b1f24; height: 8mm; font-size: 7.5pt; color: #5b6573; padding-top: 5.5mm; }
@@ -205,7 +206,8 @@ def time_table(rec: dict) -> str:
     return (f"<table class='time'><thead><tr><th class='l'>Where the time went{sim}</th>{head}"
             f"<th>Total<span class='lim'>min</span></th><th class='l'>Share</th></tr></thead><tbody>"
             + "".join(body) + "</tbody></table>"
-            f"<p class='tnote'>Arm motion is {arm_share:.0f}% of the rack time. {E(tb.get('note', TIME_NOTE))}</p>")
+            f"<p class='tnote'>Arm motion is {arm_share:.0f}% of the rack time. Rig checks: dry check and drain. Fluid dwell: fill to leak check. Other: clock time "
+            "outside port steps. Full definitions in the record file.</p>")
 
 
 def decisions(rec: dict) -> str:

@@ -30,6 +30,7 @@ This repo simulates a robot doing it, port by port, with an agent deciding what 
 | `rig/fluid.py` | Lumped fluid model of one loop per port |
 | `rig/record.py` | Commissioning record schema and validation |
 | `scripts/render_record.py` | Record JSON to a one page HTML report for engineer sign-off |
+| `scripts/throughput.py` | Racks per day from a record's step durations, for more fluid channels, longer dwell and hours worked (simulated; robot and technician through the same scheduler) |
 | `sim/rack.py`, `sim/scene.py`, `sim/cell.py` | MuJoCo scene, mock manifold, arm skills and IK |
 | `cell/leak_model.py` | Gas model used for the dry check inside Connect |
 | `agents/core.py` | Tool runner shared by scripted and live agents |
