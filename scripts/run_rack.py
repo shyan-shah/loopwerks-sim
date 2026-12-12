@@ -77,6 +77,8 @@ def main() -> None:
     ap.add_argument("--mujoco", action="store_true", help="same as --arm rizon4")
     ap.add_argument("--arm", choices=["modelled", "rizon4", "so101"], default="modelled")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--detect", choices=["uniform", "camera"], default="uniform",
+                    help="SO-101 only: port detection by seeded uniform error or by wrist camera and ArUco markers")
     ap.add_argument("--out", default=str(ROOT / "demo"))
     a = ap.parse_args()
     arm = None
@@ -85,7 +87,7 @@ def main() -> None:
         arm = RackArm()
     elif a.arm == "so101":
         from sim.so101_rack import So101RackArm
-        arm = So101RackArm(seed=a.seed)
+        arm = So101RackArm(seed=a.seed, detect=a.detect)
     t0 = time.time()
     rec, _log, _ctx = asyncio.run(run(a.seed, arm=arm))
     wall = time.time() - t0

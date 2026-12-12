@@ -4,7 +4,7 @@
 
 ![Rack commissioning in MuJoCo: the arm couples to each manifold port, the agent runs the sequence and stops the rack on a leak at port 3](demo/rack_commissioning.gif)
 
-![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 31 tests, a few seconds on a laptop.
+![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 34 tests, a few seconds on a laptop.
 
 **Everything here is a simulation.** No rig, rack or sensor exists yet. The fluid model is uncalibrated and the limits are illustrative values for a desktop rig, not from a standard or a customer specification. This is the simulation side of [Loopwerks](https://loopwerks.com).
 
@@ -34,7 +34,8 @@ This repo simulates a robot doing it, port by port, with an agent deciding what 
 | `agents/core.py` | Tool runner shared by scripted and live agents |
 | `scripts/run_rack.py`, `scripts/render_rack_video.py` | Run headless; render the video and GIF |
 | `sim/so101_rack.py` | The same scenario on the SO-ARM 101 (the desktop rig v0 arm) at desktop scale |
-| `scripts/tolerance_sweep.py` | Connect success on the SO-101 against port detection error |
+| `sim/port_vision.py` | ArUco markers beside the ports, wrist camera detection and pose estimate |
+| `scripts/tolerance_sweep.py` | Connect success on the SO-101 against port detection error, and with camera detection |
 | `hw/` | Hardware layer for desktop rig v0: SO-101 via LeRobot, rig board protocol, mock board. See [hw/README.md](hw/README.md) |
 | `firmware/rig_v0/` | ESP32 firmware for the rig board, including the hard safety layer |
 | `scripts/run_rig.py` | Run the sequence through the hardware layer (dry-run arm and mock board by default) |
@@ -86,7 +87,7 @@ python -m scripts.run_rack --mujoco           # Rizon 4 in MuJoCo does every con
 python -m scripts.run_rack --arm so101        # SO-ARM 101 in MuJoCo, desktop scale
 python -m scripts.tolerance_sweep             # SO-101 connect success against detection error
 python -m scripts.run_rig                     # hardware code path, dry-run arm + mock board
-python -m pytest -q                           # 31 tests
+python -m pytest -q                           # 34 tests
 python -m scripts.render_rack_video           # demo/rack_commissioning.mp4 and .gif (needs ffmpeg)
 ```
 
@@ -122,7 +123,16 @@ The SO-101 has 5 arm joints, so it cannot hold a full 6D tool pose. The IK puts 
 | 5 mm | 52.5 % | 5.5 mm | 40 % | 6.6 mm |
 | 6 mm | 35 % | 6.7 mm | 27.5 % | 8.0 mm |
 
-With the assumed servo model the arm alone uses up to about 1.4 mm of the 4 mm engage tolerance, so the camera and marker pipeline (or hand teaching) should locate a port to within about 2 mm per axis to keep every connect inside tolerance. If system identification on the real arm finds more backlash than 0.5 deg, this budget shrinks. The full rack run on the SO-101 reaches the same verdicts as the Rizon run ([summary](demo/so101/rack_commissioning_summary.md)).
+With the assumed servo model the arm alone uses up to about 1.4 mm of the 4 mm engage tolerance, so the camera and marker pipeline (or hand teaching) should locate a port to within about 2 mm per axis to keep every connect inside tolerance. If system identification on the real arm finds more backlash than 0.5 deg, this budget shrinks.
+
+**Finding the ports with the wrist camera** (`sim/port_vision.py`, `python -m scripts.run_rack --arm so101 --detect camera`). Each port has a 16 mm ArUco marker beside it. The arm moves to a look pose 80 mm in front of the nominal port, MuJoCo renders the 640 x 480 wrist camera image, `cv2.aruco` finds the marker and `solvePnP` gives its position; the camera pose comes from forward kinematics of the encoder readings, as it would on the real arm. In 40 trials per row the whole manifold was moved up to 5 mm per axis from where the layout says it is ([table](demo/so101_camera_detection.md)):
+
+| Servo | Marker found | Connect success | Detection error p95 | Miss p95 | Miss max |
+|---|---|---|---|---|---|
+| ideal | 40/40 | 100 % | 0.2 mm | 0.4 mm | 0.6 mm |
+| 0.5 deg backlash, 1 tick latency | 40/40 | 100 % | 2.2 mm | 3.0 mm | 4.0 mm |
+
+The vision itself is good to about 0.2 mm in simulation; with backlash, the error comes from the arm not knowing exactly where its own camera is. The worst connect sat right at the 4 mm limit, so on the real arm the next steps are a second look from the standoff and approaching every pose from the same side to take up the play. Rendered images are cleaner than a real webcam's: no lens distortion, blur or glare, and the hand-eye calibration is taken as exact. The SO-101 rack run in `demo/so101/` uses camera detection. The full rack run on the SO-101 reaches the same verdicts as the Rizon run ([summary](demo/so101/rack_commissioning_summary.md)).
 
 ## Hardware layer (written, not yet run on hardware)
 
@@ -137,7 +147,7 @@ With the assumed servo model the arm alone uses up to about 1.4 mm of the 4 mm e
 | Hardware layer and ESP32 firmware with a latched safety layer, run against a mock board | First run on the real board and arm; firmware not yet compiled |
 | Lumped fluid model with hidden faults and temperature compensation | Calibrating the fluid model against measured traces |
 | Scripted Commissioning Agent and a validated record | A live Claude run on the rack scenario |
-| 31 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
+| 34 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
 | | Force control of the coupling. There is no contact force model of the latch in this sim |
 
 ## Roadmap

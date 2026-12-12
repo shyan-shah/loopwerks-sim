@@ -7,7 +7,11 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    env:
+      MUJOCO_GL: osmesa            # headless rendering for the wrist camera tests
+      PYOPENGL_PLATFORM: osmesa
     steps:
+      - run: sudo apt-get update && sudo apt-get install -y libosmesa6
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:

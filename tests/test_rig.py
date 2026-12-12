@@ -249,6 +249,36 @@ def test_so101_with_servo_model_still_couples_and_reports_it():
     assert arm.summary()["servo_model"]["backlash_deg"] == 0.5
 
 
+def test_wrist_camera_finds_every_port_marker_to_within_half_a_millimetre_with_an_ideal_servo():
+    from sim.so101_rack import So101RackArm
+    arm = So101RackArm(seed=3, detect="camera", backlash_deg=0.0, latency_ticks=0,
+                       manifold_offset=(0.002, -0.004, 0.003))
+    for port in (1, 2, 3, 4):
+        est, info = arm.locate(port)
+        assert est is not None and port in info["markers_seen"]
+        assert max(abs(e) for e in info["detect_err_mm"][1:]) < 0.5      # the two axes across the approach
+
+
+def test_camera_connect_finds_a_displaced_manifold_that_the_nominal_layout_would_miss():
+    from sim.so101_rack import ALIGN_MM, So101RackArm, port_mate
+    off = (0.0, 0.005, -0.005)                                           # 7 mm from nominal: blind would miss
+    arm = So101RackArm(seed=3, detect="camera", manifold_offset=off)
+    assert __import__("numpy").linalg.norm(arm.true_mate(2) - port_mate(2)) * 1000 > ALIGN_MM
+    r = arm.connect(2)
+    assert arm.port == 2 and r["align_mm"] <= ALIGN_MM
+    assert arm.summary()["port_detection"].startswith("wrist camera")
+
+
+def test_camera_connect_refuses_when_the_marker_is_not_seen(monkeypatch):
+    from sim import port_vision
+    from sim.so101_rack import ALIGN_MM, So101RackArm
+    arm = So101RackArm(seed=3, detect="camera")
+    monkeypatch.setattr(port_vision, "detect", lambda rgb: {})
+    r = arm.connect(1)
+    assert arm.port is None and r["align_mm"] > ALIGN_MM
+    assert arm.skills[-1]["reason"] == "marker not found"
+
+
 def test_full_rack_run_on_so101_matches_the_modelled_arm_outcome():
     from sim.so101_rack import So101RackArm
     rec, _log, _ctx = asyncio.run(run(7, arm=So101RackArm(seed=7), verbose=False))

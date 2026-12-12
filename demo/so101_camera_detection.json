@@ -1,0 +1,34 @@
+{
+  "ideal": {
+    "servo": {
+      "backlash_deg": 0.0,
+      "latency_ticks": 0
+    },
+    "trials": 40,
+    "manifold_offset_mm": 5.0,
+    "marker_found": 40,
+    "engaged": 40,
+    "success_pct": 100.0,
+    "detect_err_mm_median": 0.18,
+    "detect_err_mm_p95": 0.23,
+    "miss_mm_median": 0.3,
+    "miss_mm_p95": 0.4,
+    "miss_mm_max": 0.64
+  },
+  "servo_model": {
+    "servo": {
+      "backlash_deg": 0.5,
+      "latency_ticks": 1
+    },
+    "trials": 40,
+    "manifold_offset_mm": 5.0,
+    "marker_found": 40,
+    "engaged": 40,
+    "success_pct": 100.0,
+    "detect_err_mm_median": 1.35,
+    "detect_err_mm_p95": 2.22,
+    "miss_mm_median": 1.59,
+    "miss_mm_p95": 2.96,
+    "miss_mm_max": 4.0
+  }
+}

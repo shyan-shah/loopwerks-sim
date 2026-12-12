@@ -20,7 +20,11 @@ Choices, stated plainly:
   settles up to half the play short of the command, on the side it came from. The starting side of the play is
   seeded. This is kinematic hysteresis only: gravity pressing a link against one side of the play is not modelled.
 - Bus latency [ASSUMPTION, default one 10 ms control tick]: a command written at tick k reaches the servos at k + 1.
-- The commanded port position includes a seeded marker detection error, uniform up to 1.5 mm per axis.
+- Port detection, two modes. "uniform" (default, fast): the commanded port position is the truth plus a seeded error,
+  uniform up to 1.5 mm per axis. "camera": an ArUco marker beside each port, the wrist camera image rendered by
+  MuJoCo, cv2.aruco and solvePnP (sim/port_vision.py), with the camera pose from the encoder readings. In both modes
+  only the two axes across the approach come from detection; the axial stop is left to the approach (no contact
+  model of the latch here).
 """
 from __future__ import annotations
 
@@ -55,12 +59,19 @@ class SkillError(RuntimeError):
     """A skill did not reach its goal within tolerance. The rig reports it; it never fakes success."""
 
 
+MARKER_DY = 0.026                     # ArUco marker centre beside each port, on a bracket at +y
+VIEW = 0.08                           # camera look pose: nose this far back from the nominal port
+MATE_FROM_MARKER = np.array([-(COUPLING_OUT - 0.001), -MARKER_DY, 0.0])   # marker face is 1 mm proud of the tube
+
+
 def port_mate(i: int) -> np.ndarray:
-    """World position of port i's coupling face (1-based), where the service nose must arrive."""
+    """World position of port i's coupling face (1-based), where the service nose must arrive (nominal layout)."""
     return np.array([MANIFOLD["x"] - MANIFOLD["w"] / 2 - COUPLING_OUT, MANIFOLD["y"], MANIFOLD["z_ports"][i - 1]])
 
 
-def build_spec() -> mujoco.MjSpec:
+def build_spec(manifold_offset=(0.0, 0.0, 0.0)) -> mujoco.MjSpec:
+    """manifold_offset shifts the real manifold from its nominal place, as a rig set up by hand would be."""
+    from . import port_vision as V
     spec = mujoco.MjSpec.from_file(str(MODEL_XML))
     spec.modelname = "loopwerks_so101_rack"
     spec.option.timestep = 0.002
@@ -88,7 +99,7 @@ def build_spec() -> mujoco.MjSpec:
     mx, my, wd = MANIFOLD["x"], MANIFOLD["y"], MANIFOLD["w"]
     zs = MANIFOLD["z_ports"]
     z0, z1 = zs[0] - 0.04, zs[-1] + 0.04
-    m = w.add_body(name="manifold", pos=[mx, my, 0])
+    m = w.add_body(name="manifold", pos=[mx + manifold_offset[0], my + manifold_offset[1], manifold_offset[2]])
     S._box(m, "base_plate", [0.02, 0, 0.003], [0.04, 0.08, 0.003], S.GRAPHITE)
     S._box(m, "post", [0.02, 0, z1 / 2], [0.006, 0.006, z1 / 2], S.STEEL)
     S._box(m, "tube", [0, 0, (z0 + z1) / 2], [wd / 2, wd / 2, (z1 - z0) / 2], [0.62, 0.64, 0.68, 1])
@@ -97,6 +108,8 @@ def build_spec() -> mujoco.MjSpec:
         c = S._cyl(m, f"port{i}_body", [-wd / 2 - COUPLING_OUT / 2, 0, z], 0.006, COUPLING_OUT / 2, S.COPPER, **vis)
         c.quat = rot_y
         m.add_site(name=f"port{i}", pos=[-wd / 2 - COUPLING_OUT, 0, z], size=[0.002, 0, 0], rgba=[0, 0, 0, 0])
+        V.add_marker(spec, m, i, [-wd / 2 - 0.0005, MARKER_DY, z])
+    S._box(m, "marker_bracket", [0, MARKER_DY, (z0 + z1) / 2], [wd / 2, 0.012, (z1 - z0) / 2], S.GRAPHITE, **vis)
 
     e = spec.add_equality(name="dock", type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY,
                           name1="manifold", name2="gripper", active=False)
@@ -109,8 +122,11 @@ class So101RackSim:
     """Physics-stepped SO-101: IK every control tick, joint targets to the STS3215 position actuators."""
 
     def __init__(self, on_frame: Callable | None = None, frame_dt: float = 1 / 30,
-                 backlash_deg: float = BACKLASH_DEG, latency_ticks: int = LATENCY_TICKS, seed: int = 0):
-        m = self.model = build_spec().compile()
+                 backlash_deg: float = BACKLASH_DEG, latency_ticks: int = LATENCY_TICKS, seed: int = 0,
+                 manifold_offset=(0.0, 0.0, 0.0)):
+        self.manifold_offset = np.asarray(manifold_offset, float)
+        m = self.model = build_spec(self.manifold_offset).compile()
+        self._renderer = None
         self.data, self.ik_data = mujoco.MjData(m), mujoco.MjData(m)
         self.tcp = m.site("tcp").id
         self.on_frame, self.frame_dt, self._next_frame = on_frame, frame_dt, 0.0
@@ -227,6 +243,24 @@ class So101RackSim:
                 return
         raise SkillError(f"{self.skill}: tool stopped {np.linalg.norm(self.tcp_pos() - pos) * 1000:.1f} mm from target")
 
+    def wrist_image(self, width: int = 640, height: int = 480) -> np.ndarray:
+        """RGB frame from the wrist camera (wrist_cam in the Menagerie model), rendered from the physics state."""
+        if self._renderer is None or self._renderer.width != width or self._renderer.height != height:
+            self._renderer = mujoco.Renderer(self.model, height, width)
+        self._renderer.update_scene(self.data, camera="wrist_cam")
+        return self._renderer.render().copy()
+
+    def wrist_cam_pose_from_encoders(self) -> tuple[np.ndarray, np.ndarray]:
+        """Camera pose by forward kinematics of what the encoders read (the horn side of the gears), as the host
+        would compute it. With backlash the true camera sits a little elsewhere: that is part of the error."""
+        m, d = self.model, self.ik_data
+        d.qpos[ARM] = self.q_horn
+        mujoco.mj_kinematics(m, d)
+        mujoco.mj_comPos(m, d)
+        mujoco.mj_camlight(m, d)
+        cid = m.camera("wrist_cam").id
+        return d.cam_xpos[cid].copy(), d.cam_xmat[cid].copy()
+
     def dock(self, on: bool) -> None:
         m, d = self.model, self.data
         eid = m.equality("dock").id
@@ -248,21 +282,65 @@ class So101RackArm:
     name, live = "mujoco_so101", False
 
     def __init__(self, seed: int = 7, on_frame: Callable | None = None, detect_err: float = DETECT_ERR,
-                 backlash_deg: float = BACKLASH_DEG, latency_ticks: int = LATENCY_TICKS):
+                 backlash_deg: float = BACKLASH_DEG, latency_ticks: int = LATENCY_TICKS, detect: str = "uniform",
+                 manifold_offset=(0.0, 0.0, 0.0)):
+        """detect="uniform": the port position is the truth plus a seeded uniform error up to detect_err per axis.
+        detect="camera": the arm moves to a look pose in front of the nominal port, renders the wrist camera,
+        finds the port's ArUco marker and uses that estimate (sim/port_vision.py)."""
+        if detect not in ("uniform", "camera"):
+            raise ValueError(detect)
         self.r = random.Random(f"{seed}:detect")
-        self.detect_err = detect_err
-        self.sim = So101RackSim(on_frame=on_frame, backlash_deg=backlash_deg, latency_ticks=latency_ticks, seed=seed)
+        self.rng = np.random.default_rng(seed)
+        self.detect_err, self.detect = detect_err, detect
+        self.sim = So101RackSim(on_frame=on_frame, backlash_deg=backlash_deg, latency_ticks=latency_ticks, seed=seed,
+                                manifold_offset=manifold_offset)
         self.skills: list[dict] = []
         self.port = None
 
     def _err(self) -> np.ndarray:
         return np.array([self.r.uniform(-self.detect_err, self.detect_err) for _ in range(3)])
 
+    def true_mate(self, port: int) -> np.ndarray:
+        return port_mate(port) + self.sim.manifold_offset
+
+    def locate(self, port: int) -> tuple[np.ndarray | None, dict]:
+        """Camera mode: look at the nominal port, find its marker, return the estimated coupling face position."""
+        from . import port_vision as V
+        s = self.sim
+        s.skill = "locate"
+        s.move_to(port_mate(port) - [VIEW, 0, 0], speed=0.15, settle_s=1.5)
+        s.settle(0.3)
+        rgb = V.add_noise(s.wrist_image(), self.rng)
+        K = V.intrinsics(s.model, "wrist_cam", rgb.shape[1], rgb.shape[0])
+        cam_pos, cam_xmat = s.wrist_cam_pose_from_encoders()
+        found = V.marker_centres(rgb, K, cam_pos, cam_xmat)
+        info = {"markers_seen": sorted(found)}
+        if port not in found:
+            return None, info
+        est = found[port]["centre"] + MATE_FROM_MARKER
+        info.update(range_mm=round(found[port]["range_m"] * 1000, 1), diag_px=found[port]["diag_px"],
+                    detect_err_mm=[round(float(v) * 1000, 2) for v in est - self.true_mate(port)])
+        return est, info
+
     def connect(self, port: int) -> dict:
         s, t0 = self.sim, self.sim.t
         s.skill = "connect"
-        true = port_mate(port)
-        est = true + self._err() * np.array([0, 1, 1])
+        true = self.true_mate(port)
+        if self.detect == "camera":
+            est, info = self.locate(port)
+            self.skills.append({"skill": "locate", "port": port, **info})
+            if est is None:                         # marker not seen: no blind approach, the connect fails
+                miss = float(np.linalg.norm(s.tcp_pos() - true)) * 1000
+                ang = float(np.degrees(np.arccos(np.clip(s.tool_axis() @ A_FWD, -1, 1))))
+                self.port = None
+                self.skills.append({"skill": "connect", "port": port, "align_mm": round(miss, 2),
+                                    "align_deg": round(ang, 2), "engaged": False, "reason": "marker not found"})
+                s.skill = "connect failed"
+                return {"align_mm": round(miss, 2), "align_deg": round(ang, 2), "motion_s": round(s.t - t0, 2)}
+            est = np.array([true[0], est[1], est[2]])   # axial error is taken up by the approach, as in uniform mode
+            s.skill = "connect"
+        else:
+            est = true + self._err() * np.array([0, 1, 1])
         try:
             s.move_to(est - [STANDOFF, 0, 0], speed=0.15)
             s.move_to(est, speed=0.03, settle_s=2.5)
@@ -286,7 +364,7 @@ class So101RackArm:
         s.skill = "disconnect"
         s.dock(False)
         back = s.tcp_pos() - [STANDOFF, 0, 0]
-        back[1:] = port_mate(port)[1:]             # retract straight out along the port axis
+        back[1:] = self.true_mate(port)[1:]        # retract straight out along the port axis
         s.move_to(back, speed=0.03)
         self.port = None
         self.skills.append({"skill": "disconnect", "port": port, "t0": round(t0, 2), "t1": round(s.t, 2)})
@@ -309,4 +387,6 @@ class So101RackArm:
                 "servo_model": {"backlash_deg": round(float(np.degrees(2 * self.sim.half_play)), 3),
                                 "latency_ticks": self.sim.latency_ticks, "control_dt_s": CONTROL_DT,
                                 "source": "assumed, not yet identified on the real arm"},
+                "port_detection": ("wrist camera, ArUco markers, rendered images" if self.detect == "camera"
+                                   else f"truth plus uniform error up to {self.detect_err * 1000:g} mm per axis"),
                 "skills": self.skills}
