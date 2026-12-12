@@ -209,6 +209,46 @@ def test_so101_refuses_to_engage_when_detection_is_far_off():
     assert r["align_mm"] > ALIGN_MM and arm.port is None
 
 
+def test_so101_bus_delivers_a_command_one_tick_late():
+    import numpy as np
+
+    from sim.so101_rack import So101RackSim
+    s = So101RackSim(backlash_deg=0.0, latency_ticks=1)
+    before = s.data.ctrl[:5].copy()
+    q = before + 0.01
+    s.command(q)
+    assert np.allclose(s.data.ctrl[:5], before, atol=2e-3)       # still the previous command
+    s.command(q)
+    assert np.allclose(s.data.ctrl[:5], q, atol=2e-3)            # arrives one tick later
+
+
+def test_so101_backlash_leaves_the_link_short_on_the_side_it_came_from():
+    import numpy as np
+
+    from sim.so101_rack import So101RackSim
+    s = So101RackSim(backlash_deg=0.5, latency_ticks=0)
+    half = np.radians(0.25)
+    q0 = s.q_cmd.copy()
+    up = q0 + 0.05
+    s.command(up)
+    horn = s.q_horn.copy()                                       # the command after encoder rounding
+    assert np.allclose(s.q_link, horn - half)                    # approached from below: lags by half the play
+    s.command(up - 0.5 * half)                                   # reverse inside the play: link does not move
+    assert np.allclose(s.q_link, horn - half)
+    s.command(q0)
+    assert np.allclose(s.q_link, s.q_horn + half)                # approached from above: short on the other side
+
+
+def test_so101_with_servo_model_still_couples_and_reports_it():
+    from sim.so101_rack import ALIGN_DEG, ALIGN_MM, So101RackArm
+    arm = So101RackArm(seed=3, backlash_deg=0.5, latency_ticks=1)
+    for port in (1, 4):
+        r = arm.connect(port)
+        assert r["align_mm"] <= ALIGN_MM and r["align_deg"] <= ALIGN_DEG and arm.port == port
+        arm.disconnect(port)
+    assert arm.summary()["servo_model"]["backlash_deg"] == 0.5
+
+
 def test_full_rack_run_on_so101_matches_the_modelled_arm_outcome():
     from sim.so101_rack import So101RackArm
     rec, _log, _ctx = asyncio.run(run(7, arm=So101RackArm(seed=7), verbose=False))

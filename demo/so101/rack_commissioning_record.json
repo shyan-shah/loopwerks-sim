@@ -22,52 +22,58 @@
    "simulated": true,
    "physics": "MuJoCo",
    "arm": "SO-ARM 101 (Menagerie robotstudio_so101)",
-   "motion_s": 19.2,
+   "motion_s": 19.4,
+   "servo_model": {
+    "backlash_deg": 0.5,
+    "latency_ticks": 1,
+    "control_dt_s": 0.01,
+    "source": "assumed, not yet identified on the real arm"
+   },
    "skills": [
     {
      "skill": "connect",
      "port": 1,
-     "align_mm": 0.4,
-     "align_deg": 0.06,
+     "align_mm": 1.58,
+     "align_deg": 0.31,
      "engaged": true,
      "t0": 2.5,
-     "t1": 5.81
+     "t1": 5.83
     },
     {
      "skill": "disconnect",
      "port": 1,
-     "t0": 5.81,
-     "t1": 7.94
+     "t0": 5.83,
+     "t1": 7.99
     },
     {
      "skill": "connect",
      "port": 2,
-     "align_mm": 1.17,
-     "align_deg": 0.06,
+     "align_mm": 1.9,
+     "align_deg": 0.31,
      "engaged": true,
-     "t0": 7.94,
-     "t1": 11.15
+     "t0": 7.99,
+     "t1": 11.22
     },
     {
      "skill": "disconnect",
      "port": 2,
-     "t0": 11.15,
-     "t1": 13.28
+     "t0": 11.22,
+     "t1": 13.39
     },
     {
      "skill": "connect",
      "port": 3,
-     "align_mm": 1.7,
-     "align_deg": 0.11,
+     "align_mm": 2.0,
+     "align_deg": 0.25,
      "engaged": true,
-     "t0": 13.28,
-     "t1": 16.51
+     "t0": 13.39,
+     "t1": 16.64
     },
     {
      "skill": "disconnect",
      "port": 3,
-     "t0": 16.51,
-     "t1": 18.69
+     "t0": 16.64,
+     "t1": 18.86
     }
    ]
   },
@@ -133,7 +139,7 @@
   "ports_passed": 2,
   "ports_failed": 1,
   "ports_not_run": 1,
-  "simulated_duration_s": 1589.7
+  "simulated_duration_s": 1589.9
  },
  "ports": [
   {
@@ -157,8 +163,8 @@
       "timeout_s": 120
      },
      "measured": {
-      "align_mm": 0.4,
-      "align_deg": 0.06,
+      "align_mm": 1.58,
+      "align_deg": 0.31,
       "dry_drop_mbar": 1.03,
       "dry_trace_mbar": [
        0.0,
@@ -168,8 +174,8 @@
        1.09,
        1.03
       ],
-      "arm_motion_s": 3.31,
-      "duration_s": 33.31
+      "arm_motion_s": 3.33,
+      "duration_s": 33.33
      }
     },
     {
@@ -348,8 +354,8 @@
      },
      "measured": {
       "record_id": "RACK-SIM-01-P1",
-      "arm_motion_s": 2.13,
-      "duration_s": 12.129999999999999
+      "arm_motion_s": 2.16,
+      "duration_s": 12.16
      }
     }
    ]
@@ -375,8 +381,8 @@
       "timeout_s": 120
      },
      "measured": {
-      "align_mm": 1.17,
-      "align_deg": 0.06,
+      "align_mm": 1.9,
+      "align_deg": 0.31,
       "dry_drop_mbar": 1.31,
       "dry_trace_mbar": [
        0.0,
@@ -386,8 +392,8 @@
        1.29,
        1.31
       ],
-      "arm_motion_s": 3.21,
-      "duration_s": 33.21
+      "arm_motion_s": 3.23,
+      "duration_s": 33.23
      }
     },
     {
@@ -683,8 +689,8 @@
      },
      "measured": {
       "record_id": "RACK-SIM-01-P2",
-      "arm_motion_s": 2.13,
-      "duration_s": 12.129999999999999
+      "arm_motion_s": 2.17,
+      "duration_s": 12.17
      }
     }
    ]
@@ -715,8 +721,8 @@
       "timeout_s": 120
      },
      "measured": {
-      "align_mm": 1.7,
-      "align_deg": 0.11,
+      "align_mm": 2.0,
+      "align_deg": 0.25,
       "dry_drop_mbar": 2.59,
       "dry_trace_mbar": [
        0.0,
@@ -726,8 +732,8 @@
        2.3,
        2.59
       ],
-      "arm_motion_s": 3.23,
-      "duration_s": 33.23
+      "arm_motion_s": 3.25,
+      "duration_s": 33.25
      }
     },
     {
@@ -926,7 +932,7 @@
   },
   {
    "agent": "commissioning",
-   "t_s": 1567.5,
+   "t_s": 1567.6,
    "note": "Port 3 failed pressure_hold: Pressure fell 337.6 mbar in 120 s after temperature correction; limit 10.0 mbar. Leak rate about 0.081 ml/min. Liquid may be outside the loop. Stopping the rack and calling a human. Port 4 will not run."
   },
   {
@@ -941,5 +947,5 @@
   "at": null,
   "note": "A commissioning engineer must review and sign. The rig never signs off a rack."
  },
- "created_at": "2026-12-11T23:40:36+00:00"
+ "created_at": "2026-12-12T00:03:30+00:00"
 }

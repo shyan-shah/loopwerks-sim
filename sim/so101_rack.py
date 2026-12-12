@@ -14,13 +14,18 @@ Choices, stated plainly:
 - The coupling head is held rigidly in the closed jaws, as on the Rizon. No grasp, no contact force model of the
   latch. The connect is judged geometrically against the same 4 mm and 3 deg tolerance as the Rizon scenario.
 - The servo model is Menagerie's STS3215 fit (kp, damping, armature, 2.94 N m force range). Commanded targets are
-  rounded to the STS3215 encoder resolution (4096 counts per turn, 0.088 deg) as the real bus would. Backlash and
-  bus delay are NOT modelled; hw/README.md lists the system identification that will set them.
+  rounded to the STS3215 encoder resolution (4096 counts per turn, 0.088 deg) as the real bus would.
+- Gear backlash [ASSUMPTION, default 0.5 deg total play per joint until hw/sysid.py measures it]: a play operator
+  between the servo horn and the link. The link target moves only once the horn has taken up the play, so the link
+  settles up to half the play short of the command, on the side it came from. The starting side of the play is
+  seeded. This is kinematic hysteresis only: gravity pressing a link against one side of the play is not modelled.
+- Bus latency [ASSUMPTION, default one 10 ms control tick]: a command written at tick k reaches the servos at k + 1.
 - The commanded port position includes a seeded marker detection error, uniform up to 1.5 mm per axis.
 """
 from __future__ import annotations
 
 import random
+from collections import deque
 from pathlib import Path
 from typing import Callable
 
@@ -40,6 +45,8 @@ MANIFOLD = dict(x=0.422, y=0.0, z_ports=(0.10, 0.14, 0.18, 0.22), w=0.020)
 COUPLING_OUT = 0.012                  # coupling face 12 mm proud of the 20 mm tube
 STANDOFF = 0.04
 DETECT_ERR = 0.0015
+BACKLASH_DEG = 0.5                    # total play per arm joint [ASSUMPTION until system identification]
+LATENCY_TICKS = 1                     # bus delay in control ticks [ASSUMPTION]
 NOSE = 0.030                          # coupling nose tip 30 mm past the fingertip frame
 READY = np.array([0.34, 0.0, 0.16])
 
@@ -101,22 +108,46 @@ def build_spec() -> mujoco.MjSpec:
 class So101RackSim:
     """Physics-stepped SO-101: IK every control tick, joint targets to the STS3215 position actuators."""
 
-    def __init__(self, on_frame: Callable | None = None, frame_dt: float = 1 / 30):
+    def __init__(self, on_frame: Callable | None = None, frame_dt: float = 1 / 30,
+                 backlash_deg: float = BACKLASH_DEG, latency_ticks: int = LATENCY_TICKS, seed: int = 0):
         m = self.model = build_spec().compile()
         self.data, self.ik_data = mujoco.MjData(m), mujoco.MjData(m)
         self.tcp = m.site("tcp").id
         self.on_frame, self.frame_dt, self._next_frame = on_frame, frame_dt, 0.0
         self.skill = "idle"
+        self.half_play = np.radians(backlash_deg) / 2
+        self.latency_ticks = int(latency_ticks)
         self.q_rest = np.array([0.0, -1.0, 1.0, 0.0, 0.0])
-        self.data.qpos[ARM] = self.q_rest
-        self.data.ctrl[ARM] = self.q_rest
+        r = random.Random(f"{seed}:backlash")
+        side = np.array([r.uniform(-1, 1) for _ in range(5)])        # where in the play each joint starts
+        self.q_horn = self.q_rest.copy()                             # servo output shaft, after the bus
+        self.q_link = self.q_rest + side * self.half_play            # link side of the gears: the actuator target
+        self._bus = deque([self.q_rest.copy()] * self.latency_ticks)
+        self.data.qpos[ARM] = self.q_link
+        self.data.ctrl[ARM] = self.q_link
         self.data.ctrl[GRIP] = self.data.qpos[GRIP] = 0.0           # jaws closed on the coupling head
         mujoco.mj_forward(m, self.data)
         self.settle(0.5)
-        q = self.ik(READY, self.data.ctrl[ARM].copy(), iters=400)
+        q = self.ik(READY, self.q_rest.copy(), iters=400)
         self.q_rest = q.copy()
-        self.data.ctrl[ARM] = q
-        self.settle(2.0)
+        self.hold(q, 2.0)
+
+    def command(self, q: np.ndarray) -> None:
+        """Write one control tick of joint targets: encoder rounding, then the bus delay, then the gear play."""
+        q = np.round(np.asarray(q, float) / COUNT_RAD) * COUNT_RAD
+        self.q_cmd = q
+        self._bus.append(q)
+        self.q_horn = self._bus.popleft()
+        lo, hi = self.q_horn - self.half_play, self.q_horn + self.half_play
+        self.q_link = np.clip(self.q_link, lo, hi)                  # play operator: dragged only at the ends
+        self.data.ctrl[ARM] = self.q_link
+
+    def hold(self, q: np.ndarray, seconds: float) -> None:
+        """Keep commanding q every control tick for a while (lets the bus deliver it)."""
+        sub = int(round(CONTROL_DT / self.model.opt.timestep))
+        for _ in range(max(int(seconds / CONTROL_DT), 1)):
+            self.command(q)
+            self.step(sub)
 
     @property
     def t(self) -> float:
@@ -177,7 +208,7 @@ class So101RackSim:
 
     def move_to(self, pos, speed: float = 0.15, tol: float = 0.003, settle_s: float = 2.5) -> None:
         pos = np.asarray(pos, float)
-        q = self.data.ctrl[ARM].copy()
+        q = self.q_cmd.copy()                     # open loop from the last command, as the host would
         self.ik_data.qpos[ARM] = q
         mujoco.mj_kinematics(self.model, self.ik_data)
         start = self.ik_data.site_xpos[self.tcp].copy()
@@ -187,12 +218,13 @@ class So101RackSim:
             s = i / n
             s = 10 * s**3 - 15 * s**4 + 6 * s**5
             q = self.ik(start + s * (pos - start), q, iters=8 if i < n else 300, strict=i == n)
-            self.data.ctrl[ARM] = np.round(q / COUNT_RAD) * COUNT_RAD
+            self.command(q)
             self.step(sub)
         for _ in range(int(settle_s / CONTROL_DT)):
+            self.command(q)
+            self.step(sub)
             if np.linalg.norm(self.tcp_pos() - pos) < tol and np.abs(self.data.qvel[ARM]).max() < 0.02:
                 return
-            self.step(sub)
         raise SkillError(f"{self.skill}: tool stopped {np.linalg.norm(self.tcp_pos() - pos) * 1000:.1f} mm from target")
 
     def dock(self, on: bool) -> None:
@@ -215,10 +247,11 @@ class So101RackArm:
     """Executor for rig/agent.py on the SO-101 model. Same interface as sim.rack.RackArm and hw.so101.So101HwArm."""
     name, live = "mujoco_so101", False
 
-    def __init__(self, seed: int = 7, on_frame: Callable | None = None, detect_err: float = DETECT_ERR):
+    def __init__(self, seed: int = 7, on_frame: Callable | None = None, detect_err: float = DETECT_ERR,
+                 backlash_deg: float = BACKLASH_DEG, latency_ticks: int = LATENCY_TICKS):
         self.r = random.Random(f"{seed}:detect")
         self.detect_err = detect_err
-        self.sim = So101RackSim(on_frame=on_frame)
+        self.sim = So101RackSim(on_frame=on_frame, backlash_deg=backlash_deg, latency_ticks=latency_ticks, seed=seed)
         self.skills: list[dict] = []
         self.port = None
 
@@ -273,4 +306,7 @@ class So101RackArm:
     def summary(self) -> dict:
         return {"name": self.name, "simulated": True, "physics": "MuJoCo",
                 "arm": "SO-ARM 101 (Menagerie robotstudio_so101)", "motion_s": round(self.sim.t, 1),
+                "servo_model": {"backlash_deg": round(float(np.degrees(2 * self.sim.half_play)), 3),
+                                "latency_ticks": self.sim.latency_ticks, "control_dt_s": CONTROL_DT,
+                                "source": "assumed, not yet identified on the real arm"},
                 "skills": self.skills}
