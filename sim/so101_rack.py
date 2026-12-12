@@ -161,11 +161,23 @@ class So101RackSim:
         """Write one control tick of joint targets: encoder rounding, then the bus delay, then the gear play."""
         q = np.round(np.asarray(q, float) / COUNT_RAD) * COUNT_RAD
         self.q_cmd = q
+        self.link_estimate = None                 # any new command spoils a preload
         self._bus.append(q)
         self.q_horn = self._bus.popleft()
         lo, hi = self.q_horn - self.half_play, self.q_horn + self.half_play
         self.q_link = np.clip(self.q_link, lo, hi)                  # play operator: dragged only at the ends
         self.data.ctrl[ARM] = self.q_link
+
+    def take_up_play(self, comp_deg: float) -> None:
+        """Preload every joint from below, then command half the (identified) play past the target, so the link
+        should come to rest on the target itself. comp_deg is the backlash the host believes in, from hw/sysid.py;
+        if it is wrong, the residual is half the difference. A small joint space wiggle at the end of a move: about
+        a millimetre at the nose."""
+        q = self.q_cmd.copy()
+        half = np.radians(comp_deg) / 2
+        self.hold(q - 2 * half - np.radians(0.2), 0.3)
+        self.hold(q + half, 0.6)
+        self.link_estimate = q
 
     def hold(self, q: np.ndarray, seconds: float) -> None:
         """Keep commanding q every control tick for a while (lets the bus deliver it)."""
@@ -267,7 +279,8 @@ class So101RackSim:
         """Camera pose by forward kinematics of the joint readings, as the host would compute it. On the motor
         setting the true camera sits a little elsewhere because of the play: that is part of the error."""
         m, d = self.model, self.ik_data
-        d.qpos[ARM] = self.joint_reading()
+        use_estimate = self.encoder == "motor" and self.link_estimate is not None
+        d.qpos[ARM] = self.link_estimate if use_estimate else self.joint_reading()
         mujoco.mj_kinematics(m, d)
         mujoco.mj_comPos(m, d)
         mujoco.mj_camlight(m, d)
@@ -296,15 +309,20 @@ class So101RackArm:
 
     def __init__(self, seed: int = 7, on_frame: Callable | None = None, detect_err: float = DETECT_ERR,
                  backlash_deg: float = BACKLASH_DEG, latency_ticks: int = LATENCY_TICKS, detect: str = "uniform",
-                 manifold_offset=(0.0, 0.0, 0.0), encoder: str = ENCODER):
+                 manifold_offset=(0.0, 0.0, 0.0), encoder: str = ENCODER, relook: bool = False,
+                 preload: bool = False):
         """detect="uniform": the port position is the truth plus a seeded uniform error up to detect_err per axis.
         detect="camera": the arm moves to a look pose in front of the nominal port, renders the wrist camera,
-        finds the port's ArUco marker and uses that estimate (sim/port_vision.py)."""
+        finds the port's ArUco marker and uses that estimate (sim/port_vision.py).
+        relook (camera only): look again from the standoff, just before going in, and use that estimate.
+        preload: take up the gear play from one side at every look pose and at the port, compensating with the
+        backlash the host believes in (here the true one, as if hw/sysid.py had measured it exactly)."""
         if detect not in ("uniform", "camera"):
             raise ValueError(detect)
         self.r = random.Random(f"{seed}:detect")
         self.rng = np.random.default_rng(seed)
         self.detect_err, self.detect = detect_err, detect
+        self.relook, self.preload, self.comp_deg = relook, preload, backlash_deg
         self.sim = So101RackSim(on_frame=on_frame, backlash_deg=backlash_deg, latency_ticks=latency_ticks, seed=seed,
                                 manifold_offset=manifold_offset, encoder=encoder)
         self.skills: list[dict] = []
@@ -318,10 +336,15 @@ class So101RackArm:
 
     def locate(self, port: int) -> tuple[np.ndarray | None, dict]:
         """Camera mode: look at the nominal port, find its marker, return the estimated coupling face position."""
+        return self._look(port, port_mate(port) - [VIEW, 0, 0])
+
+    def _look(self, port: int, at: np.ndarray) -> tuple[np.ndarray | None, dict]:
         from . import port_vision as V
         s = self.sim
         s.skill = "locate"
-        s.move_to(port_mate(port) - [VIEW, 0, 0], speed=0.15, settle_s=1.5)
+        s.move_to(at, speed=0.15, settle_s=1.5)
+        if self.preload:
+            s.take_up_play(self.comp_deg)
         s.settle(0.3)
         rgb = V.add_noise(s.wrist_image(), self.rng)
         K = V.intrinsics(s.model, "wrist_cam", rgb.shape[1], rgb.shape[0])
@@ -351,12 +374,19 @@ class So101RackArm:
                 s.skill = "connect failed"
                 return {"align_mm": round(miss, 2), "align_deg": round(ang, 2), "motion_s": round(s.t - t0, 2)}
             est = np.array([true[0], est[1], est[2]])   # axial error is taken up by the approach, as in uniform mode
+            if self.relook:                             # second look from the standoff, just before going in
+                est2, info2 = self._look(port, est - [STANDOFF, 0, 0])
+                self.skills.append({"skill": "relook", "port": port, **info2})
+                if est2 is not None:
+                    est = np.array([true[0], est2[1], est2[2]])
             s.skill = "connect"
         else:
             est = true + self._err() * np.array([0, 1, 1])
         try:
             s.move_to(est - [STANDOFF, 0, 0], speed=0.15)
             s.move_to(est, speed=0.03, settle_s=2.5)
+            if self.preload:
+                s.take_up_play(self.comp_deg)
         except SkillError as e:                    # report where the nose actually is; the limit check fails it
             self.skills.append({"skill": "connect_motion_error", "port": port, "error": str(e)})
         s.settle(0.2)

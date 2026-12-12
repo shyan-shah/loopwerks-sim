@@ -48,5 +48,43 @@
     "miss_mm_median": 1.38,
     "miss_mm_p95": 2.01,
     "miss_mm_max": 2.08
+  },
+  "servo_model_motor_encoder_relook_preload": {
+    "servo": {
+      "backlash_deg": 0.5,
+      "latency_ticks": 1,
+      "encoder": "motor",
+      "relook": true,
+      "preload": true
+    },
+    "trials": 40,
+    "manifold_offset_mm": 5.0,
+    "marker_found": 40,
+    "engaged": 40,
+    "success_pct": 100.0,
+    "detect_err_mm_median": 0.43,
+    "detect_err_mm_p95": 0.5,
+    "miss_mm_median": 0.24,
+    "miss_mm_p95": 0.56,
+    "miss_mm_max": 0.6
+  },
+  "servo_model_output_encoder_relook_preload": {
+    "servo": {
+      "backlash_deg": 0.5,
+      "latency_ticks": 1,
+      "encoder": "output",
+      "relook": true,
+      "preload": true
+    },
+    "trials": 40,
+    "manifold_offset_mm": 5.0,
+    "marker_found": 40,
+    "engaged": 40,
+    "success_pct": 100.0,
+    "detect_err_mm_median": 0.08,
+    "detect_err_mm_p95": 0.13,
+    "miss_mm_median": 0.61,
+    "miss_mm_p95": 1.05,
+    "miss_mm_max": 1.1
   }
 }

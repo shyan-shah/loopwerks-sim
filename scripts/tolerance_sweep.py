@@ -53,11 +53,18 @@ CAMERA_CASES = {"ideal": dict(backlash_deg=0.0, latency_ticks=0),
                 "servo_model_motor_encoder": dict(backlash_deg=BACKLASH_DEG, latency_ticks=LATENCY_TICKS,
                                                   encoder="motor"),
                 "servo_model_output_encoder": dict(backlash_deg=BACKLASH_DEG, latency_ticks=LATENCY_TICKS,
-                                                   encoder="output")}
+                                                   encoder="output"),
+                "servo_model_motor_encoder_relook_preload": dict(backlash_deg=BACKLASH_DEG,
+                                                                 latency_ticks=LATENCY_TICKS, encoder="motor",
+                                                                 relook=True, preload=True),
+                "servo_model_output_encoder_relook_preload": dict(backlash_deg=BACKLASH_DEG,
+                                                                  latency_ticks=LATENCY_TICKS, encoder="output",
+                                                                  relook=True, preload=True)}
 
 
 def camera_trials(trials: int, seed: int = 11, offset_mm: float = 5.0, backlash_deg: float = 0.0,
-                  latency_ticks: int = 0, encoder: str = "motor") -> dict:
+                  latency_ticks: int = 0, encoder: str = "motor", relook: bool = False,
+                  preload: bool = False) -> dict:
     """Wrist camera detection instead of a drawn error. Each trial moves the whole manifold off its nominal place by a
     seeded uniform offset up to offset_mm per axis, so the nominal layout alone would miss; the camera has to find it."""
     rng = np.random.default_rng(seed)
@@ -65,10 +72,10 @@ def camera_trials(trials: int, seed: int = 11, offset_mm: float = 5.0, backlash_
     for k in range(trials):
         off = rng.uniform(-offset_mm, offset_mm, 3) / 1000
         arm = So101RackArm(seed=seed + k, detect="camera", manifold_offset=off, backlash_deg=backlash_deg,
-                           latency_ticks=latency_ticks, encoder=encoder)
+                           latency_ticks=latency_ticks, encoder=encoder, relook=relook, preload=preload)
         port = 1 + k % 4
         r = arm.connect(port)
-        loc = next(s for s in arm.skills if s["skill"] == "locate")
+        loc = [s for s in arm.skills if s["skill"] in ("locate", "relook")][-1]   # the estimate actually used
         if "detect_err_mm" in loc:
             seen += 1
             errs.append(np.abs(loc["detect_err_mm"][1:]))        # the two axes across the approach
@@ -109,6 +116,8 @@ def main() -> None:
     for name, r in cam.items():
         label = "ideal" if name == "ideal" else (f"{sm['backlash_deg']} deg backlash, {sm['latency_ticks']} tick "
                                                  f"latency, joint reading on the {r['servo']['encoder']} side")
+        if r["servo"].get("relook"):
+            label += ", second look from the standoff and play taken up from one side"
         lines.append(f"| {label} | {r['marker_found']}/{r['trials']} | {r['success_pct']} % | {r['detect_err_mm_median']} "
                      f"| {r['detect_err_mm_p95']} | {r['miss_mm_median']} | {r['miss_mm_p95']} | {r['miss_mm_max']} |")
     (out / "so101_camera_detection.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

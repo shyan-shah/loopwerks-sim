@@ -7,3 +7,5 @@ ArUco marker (DICT_4X4_50, 16 mm) beside each port; 640 x 480 wrist camera image
 | ideal | 40/40 | 100.0 % | 0.18 | 0.23 | 0.3 | 0.4 | 0.64 |
 | 0.5 deg backlash, 1 tick latency, joint reading on the motor side | 40/40 | 100.0 % | 1.35 | 2.22 | 1.59 | 2.96 | 4.0 |
 | 0.5 deg backlash, 1 tick latency, joint reading on the output side | 40/40 | 100.0 % | 0.1 | 0.16 | 1.38 | 2.01 | 2.08 |
+| 0.5 deg backlash, 1 tick latency, joint reading on the motor side, second look from the standoff and play taken up from one side | 40/40 | 100.0 % | 0.43 | 0.5 | 0.24 | 0.56 | 0.6 |
+| 0.5 deg backlash, 1 tick latency, joint reading on the output side, second look from the standoff and play taken up from one side | 40/40 | 100.0 % | 0.08 | 0.13 | 0.61 | 1.05 | 1.1 |

@@ -302,6 +302,20 @@ def test_encoder_side_decides_whether_sysid_and_the_camera_see_the_play():
     assert errs["output"] < 0.5 < errs["motor"]
 
 
+def test_second_look_and_preload_bring_the_motor_side_case_back_inside_a_millimetre_or_so():
+    from sim.so101_rack import So101RackArm
+    plain = So101RackArm(seed=3, detect="camera", backlash_deg=0.5, encoder="motor")
+    better = So101RackArm(seed=3, detect="camera", backlash_deg=0.5, encoder="motor", relook=True, preload=True)
+    miss = {}
+    for name, arm in (("plain", plain), ("better", better)):
+        miss[name] = []
+        for port in (2, 3):
+            miss[name].append(arm.connect(port)["align_mm"])
+            arm.disconnect(port)
+    assert max(miss["better"]) < 1.2 and max(miss["better"]) < max(miss["plain"])
+    assert any(s["skill"] == "relook" for s in better.skills)
+
+
 def test_sysid_on_the_real_arm_path_sends_nothing_in_dry_run():
     import numpy as np
 
