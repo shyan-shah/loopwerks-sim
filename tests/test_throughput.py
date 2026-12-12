@@ -1,7 +1,10 @@
 import asyncio
+import os
 
-from scripts.run_rack import run
-from scripts.throughput import PortTimes, makespan, port_times, racks_per_day, scale
+os.environ.setdefault("SCRIPTED_STEP_DELAY", "0")
+
+from scripts.run_rack import run  # noqa: E402
+from scripts.throughput import PortTimes, makespan, port_times, racks_per_day, scale  # noqa: E402
 
 
 def _clean():
@@ -36,7 +39,34 @@ def test_hand_checked_two_ports_two_channels():
     assert makespan(ps, racks=3, channels=2, move_s=60) == 3 * 125 + 2 * 60
 
 
-def test_same_channels_same_couple_time_means_the_only_edge_is_hours_worked():
+def test_simple_model_same_channels_same_couple_time_edge_is_hours_worked():
     ports = scale(port_times(_clean()), dwell_x=10)
     r = racks_per_day(ports, 20, 2, 600) / racks_per_day(ports, 7.5, 2, 600)
     assert abs(r - 20 / 7.5) < 1e-9
+
+
+def test_shift_aware_schedule_matches_the_simple_one_with_a_24_hour_shift():
+    from scripts.throughput import schedule
+    ports = port_times(_clean())
+    for c in (1, 2, 4):
+        assert abs(schedule(ports, 3, c, 600, 24) - makespan(ports, 3, c, 600)) < 1e-6
+
+
+def test_shift_aware_hand_checked_single_port():
+    from scripts.throughput import schedule
+    p = [PortTimes(60, 10 * 3600, 60)]
+    # couple 0-60 s, dwell ends 10:01; the 8 h shift is over, so uncouple at 00:00 next day, done at 00:01
+    assert schedule(p, shift_h=8, dwell_off_shift=True) == 86400 + 60
+    # dwell only in shift: 28740 s on day 0, the remaining 7260 s on day 1, then uncouple
+    assert schedule(p, shift_h=8, dwell_off_shift=False) == 86400 + 7260 + 60
+
+
+def test_robot_and_technician_converge_when_dwell_runs_unattended_and_lasts_days():
+    ports = [PortTimes(60, 3 * 86400, 60)] * 4
+    robot = racks_per_day(ports, 20, 4, 600, dwell_off_shift=True)
+    tech = racks_per_day(ports, 7.5, 4, 600, dwell_off_shift=True)
+    assert abs(robot / tech - 1) < 0.05
+    # and with no unattended dwell, hours worked decide it again
+    robot = racks_per_day(ports, 20, 4, 600, dwell_off_shift=False)
+    tech = racks_per_day(ports, 7.5, 4, 600, dwell_off_shift=False)
+    assert robot / tech > 2

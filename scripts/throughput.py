@@ -10,7 +10,9 @@ is held from the start of coupling to the end of uncoupling. Moving to the next 
 time (a mobile base, a cart, or one arm per rack; the sim has none of these, so it is a parameter).
 
 The same scheduler runs for a robot and for a technician. The difference is only in the parameters you give
-each: time to couple, hours worked a day. Nothing here is measured; every input comes from the uncalibrated
+each: time to couple, hours worked a day. Two models: the simple one counts all work and dwell inside the
+working hours; the shift-aware one (`schedule`) lets the operator act only in shift and lets dwell either carry
+on off shift (unattended holds allowed) or stop (not allowed). Which applies on a real site is an open question. Nothing here is measured; every input comes from the uncalibrated
 sim or from the command line.
 """
 from __future__ import annotations
@@ -85,19 +87,76 @@ def makespan(ports: list[PortTimes], racks: int = 1, channels: int = 1, move_s: 
     return racks * t + max(0, racks - 1) * move_s
 
 
-def racks_per_day(ports: list[PortTimes], hours: float, channels: int, move_s: float, racks: int = 10) -> float:
-    """Steady state over `racks` racks; work runs only inside the working hours."""
-    return racks * hours * 3600 / makespan(ports, racks, channels, move_s)
+DAY_S = 86400.0
+
+
+def _in_shift(t: float, d: float, shift_h: float) -> float:
+    """Advance clock time `t` by `d` seconds of work that happens only inside a daily shift starting at 00:00."""
+    sh = shift_h * 3600
+    if sh >= DAY_S:
+        return t + d
+    while d > 1e-9:
+        k, r = divmod(t, DAY_S)
+        if r >= sh - 1e-9:
+            t = (k + 1) * DAY_S
+            continue
+        step = min(d, sh - r)
+        t += step
+        d -= step
+    return t
+
+
+def schedule(ports: list[PortTimes], racks: int = 1, channels: int = 1, move_s: float = 0.0,
+             shift_h: float = 24.0, dwell_off_shift: bool = True) -> float:
+    """Clock seconds for `racks` racks when the operator works only `shift_h` hours a day.
+
+    Same policy as `makespan`. If `dwell_off_shift`, a channel keeps filling, holding and draining outside the
+    shift (it needs nobody there); otherwise dwell also counts only inside the shift. With shift_h = 24 this
+    equals `makespan`."""
+    t = 0.0
+    for r in range(racks):
+        if r:
+            t = _in_shift(t, move_s, shift_h)
+        free, done, nxt = channels, [], 0
+        while nxt < len(ports) or done:
+            if done and (done[0][0] <= t or free == 0 or nxt >= len(ports)):
+                ready, _s, p = heapq.heappop(done)
+                t = _in_shift(max(t, ready), p.uncouple_s, shift_h)
+                free += 1
+                continue
+            p = ports[nxt]
+            t = _in_shift(t, p.couple_s, shift_h)
+            free -= 1
+            end = t + p.dwell_s if dwell_off_shift else _in_shift(t, p.dwell_s, shift_h)
+            heapq.heappush(done, (end, nxt, p))
+            nxt += 1
+    return t
+
+
+def racks_per_day(ports: list[PortTimes], hours: float, channels: int, move_s: float, racks: int = 10,
+                  dwell_off_shift: bool | None = None) -> float:
+    """Racks per calendar day over `racks` racks.
+
+    dwell_off_shift=None: the simple model, everything (dwell too) only inside the working hours.
+    True/False: the shift-aware schedule, operator only in shift, dwell running off shift or not."""
+    if dwell_off_shift is None:
+        return racks * hours * 3600 / makespan(ports, racks, channels, move_s)
+    t = schedule(ports, racks, channels, move_s, hours, dwell_off_shift)
+    while t < 20 * DAY_S:                  # run long enough that the last part-day does not flatter the rate
+        racks *= 2
+        t = schedule(ports, racks, channels, move_s, hours, dwell_off_shift)
+    return racks * DAY_S / t
 
 
 def table(ports: list[PortTimes], channels: list[int], dwell_xs: list[float], who: dict[str, dict],
-          move_s: float) -> str:
+          move_s: float, dwell_off_shift: bool | None = None) -> str:
     lines = ["| Operator | Hours/day | Couple time x | Dwell x | " + " | ".join(f"{c} ch" for c in channels) + " |",
              "|---|---|---|---|" + "---|" * len(channels)]
     for name, w in who.items():
         for dx in dwell_xs:
             ps = scale(ports, w["arm_x"], dx)
-            row = [f"{racks_per_day(ps, w['hours'], c, move_s):.2f}" for c in channels]
+            row = [f"{racks_per_day(ps, w['hours'], c, move_s, dwell_off_shift=dwell_off_shift):.2f}"
+                   for c in channels]
             lines.append(f"| {name} | {w['hours']:g} | {w['arm_x']:g} | {dx:g} | " + " | ".join(row) + " |")
     return "\n".join(lines)
 
@@ -119,10 +178,14 @@ def main() -> None:
     arm = sum(p.couple_s + p.uncouple_s for p in ports)
     print(f"SIMULATED. {len(ports)} ports from {a.record}: {one / 60:.1f} min serial, of which operator "
           f"{arm / 60:.1f} min. Move between racks {a.move_s:g} s.\n")
-    print("Racks per day:\n")
-    print(table(ports, a.channels, a.dwell_x,
-                {"robot": {"hours": a.robot_hours, "arm_x": a.robot_arm_x},
-                 "technician": {"hours": a.human_hours, "arm_x": a.human_arm_x}}, a.move_s))
+    who = {"robot": {"hours": a.robot_hours, "arm_x": a.robot_arm_x},
+           "technician": {"hours": a.human_hours, "arm_x": a.human_arm_x}}
+    for title, mode in [("Simple model: all work and all dwell inside the working hours", None),
+                        ("Shift-aware: operator in shift only, dwell carries on off shift (unattended holds allowed)",
+                         True),
+                        ("Shift-aware: operator in shift only, dwell stops off shift (no unattended holds)", False)]:
+        print(f"Racks per day. {title}:\n")
+        print(table(ports, a.channels, a.dwell_x, who, a.move_s, mode) + "\n")
 
 
 if __name__ == "__main__":
