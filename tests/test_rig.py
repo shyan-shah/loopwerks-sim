@@ -129,6 +129,14 @@ def test_default_rack_run_stops_on_the_leak_and_writes_a_valid_record():
     assert rec["sign_off"]["by"] is None
 
 
+def test_agent_mode_is_part_of_the_record_and_checked():
+    rec, _, _ = asyncio.run(run(seed=7, faults={}, verbose=False))
+    assert rec["agent_mode"].startswith("scripted") and validate(rec) == []
+    assert validate({**rec, "agent_mode": "autopilot"})               # unknown mode refused
+    assert validate({**rec, "agent_mode": "live (x)", "agent_decisions": []})  # live with no reasons refused
+    assert validate({**rec, "agent_mode": "live (x)"}) == []
+
+
 def test_clean_rack_passes_every_port():
     rec, _, _ = asyncio.run(run(seed=7, faults={}, verbose=False))
     assert rec["result"]["status"] == "pass" and validate(rec) == []

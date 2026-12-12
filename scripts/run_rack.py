@@ -3,6 +3,7 @@
     python -m scripts.run_rack                 # modelled arm (no physics)
     python -m scripts.run_rack --mujoco        # Rizon 4 in MuJoCo does every connect and disconnect
     python -m scripts.run_rack --arm so101     # SO-ARM 101 (the desktop rig v0 arm) in MuJoCo
+    python -m scripts.run_rack --clean --out demo/clean   # no planted faults: the all-pass example record
 
 Writes the commissioning record (JSON) and a short results summary (Markdown) to demo/ by default.
 """
@@ -19,7 +20,7 @@ os.environ.setdefault("SCRIPTED_STEP_DELAY", "0")
 
 from agents.core import run_scripted  # noqa: E402
 from rig import agent as A  # noqa: E402
-from rig.record import dumps, validate  # noqa: E402
+from rig.record import SCRIPTED_MODE, dumps, validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -55,7 +56,7 @@ async def run(seed: int = 7, faults: dict | None = None, arm=None, verbose: bool
         ctx.outputs["record"]["agent_mode"] = f"live ({model_name()})"
     else:
         await run_scripted(A.AGENT, ctx)
-        ctx.outputs["record"]["agent_mode"] = "scripted (no language model call was made)"
+        ctx.outputs["record"]["agent_mode"] = SCRIPTED_MODE
     return ctx.outputs["record"], log, ctx
 
 
@@ -63,7 +64,7 @@ def summary_md(rec: dict, wall_s: float, executor: str) -> str:
     r = rec["result"]
     lines = ["# Rack commissioning: results summary (SIMULATION)", "", rec["banner"], "",
              f"- Rack: {rec['rack']['rack_id']}, {rec['rack']['manifold']}",
-             f"- Executor: {executor}. Agent mode: {rec.get('agent_mode', 'scripted (no language model call was made)')}.",
+             f"- Executor: {executor}. Agent mode: {rec.get('agent_mode', SCRIPTED_MODE)}.",
              f"- Status: **{r['status']}**. Ports passed {r['ports_passed']}, failed {r['ports_failed']}, "
              f"not run {r['ports_not_run']}.",
              f"- Stop reason: {r['stop_reason'] or 'none'}",
@@ -94,6 +95,7 @@ def main() -> None:
     ap.add_argument("--detect", choices=["uniform", "camera"], default="uniform",
                     help="SO-101 only: port detection by seeded uniform error or by wrist camera and ArUco markers")
     ap.add_argument("--live", action="store_true", help="drive the agent with Claude (needs ANTHROPIC_API_KEY)")
+    ap.add_argument("--clean", action="store_true", help="no planted faults: every port should pass")
     ap.add_argument("--out", default=str(ROOT / "demo"))
     a = ap.parse_args()
     if a.live and not os.environ.get("ANTHROPIC_API_KEY"):
@@ -106,7 +108,7 @@ def main() -> None:
         from sim.so101_rack import So101RackArm
         arm = So101RackArm(seed=a.seed, detect=a.detect)
     t0 = time.time()
-    rec, _log, _ctx = asyncio.run(run(a.seed, arm=arm, live=a.live))
+    rec, _log, _ctx = asyncio.run(run(a.seed, faults={} if a.clean else None, arm=arm, live=a.live))
     wall = time.time() - t0
     errs = validate(rec)
     out = Path(a.out)
