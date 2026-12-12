@@ -4,7 +4,7 @@
 
 ![Rack commissioning in MuJoCo: the arm couples to each manifold port, the agent runs the sequence and stops the rack on a leak at port 3](demo/rack_commissioning.gif)
 
-![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 36 tests, a few seconds on a laptop.
+![tests](https://github.com/shyan-shah/loopwerks-sim/actions/workflows/tests.yml/badge.svg) 37 tests, a few seconds on a laptop.
 
 **Everything here is a simulation.** No rig, rack or sensor exists yet. The fluid model is uncalibrated and the limits are illustrative values for a desktop rig, not from a standard or a customer specification. This is the simulation side of [Loopwerks](https://loopwerks.com).
 
@@ -29,6 +29,7 @@ This repo simulates a robot doing it, port by port, with an agent deciding what 
 | `rig/agent.py` | The Commissioning Agent: system prompt, tools, scripted policy |
 | `rig/fluid.py` | Lumped fluid model of one loop per port |
 | `rig/record.py` | Commissioning record schema and validation |
+| `scripts/render_record.py` | Record JSON to a one page HTML report for engineer sign-off |
 | `sim/rack.py`, `sim/scene.py`, `sim/cell.py` | MuJoCo scene, mock manifold, arm skills and IK |
 | `cell/leak_model.py` | Gas model used for the dry check inside Connect |
 | `agents/core.py` | Tool runner shared by scripted and live agents |
@@ -87,11 +88,11 @@ python -m scripts.run_rack --mujoco           # Rizon 4 in MuJoCo does every con
 python -m scripts.run_rack --arm so101        # SO-ARM 101 in MuJoCo, desktop scale
 python -m scripts.tolerance_sweep             # SO-101 connect success against detection error
 python -m scripts.run_rig                     # hardware code path, dry-run arm + mock board
-python -m pytest -q                           # 36 tests
+python -m pytest -q                           # 37 tests
 python -m scripts.render_rack_video           # demo/rack_commissioning.mp4 and .gif (needs ffmpeg)
 ```
 
-`run_rack` writes `demo/rack_commissioning_record.json` and `demo/rack_commissioning_summary.md` (use `--out` to write elsewhere). The fluid model is seeded: same seed, same result.
+`run_rack` writes `demo/rack_commissioning_record.json` and `demo/rack_commissioning_summary.md` (use `--out` to write elsewhere). `python -m scripts.render_record <record.json>` turns a record into a one page HTML report for an engineer to review, print and sign: each value against its limit, the agent's decisions with reasons, an empty sign-off box and the record's SHA-256 ([example](demo/rack_commissioning_record.html), download and open in a browser). The fluid model is seeded: same seed, same result.
 
 ## Results from the last run
 
@@ -147,7 +148,7 @@ The vision itself is good to about 0.2 mm in simulation; with backlash, the erro
 | Hardware layer and ESP32 firmware with a latched safety layer, run against a mock board | First run on the real board and arm; firmware not yet compiled |
 | Lumped fluid model with hidden faults and temperature compensation | Calibrating the fluid model against measured traces |
 | Scripted Commissioning Agent and a validated record | A live Claude run on the rack scenario |
-| 36 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
+| 37 tests, CI on every push | Hardware safety layer: relief valve, pressure switch, leak sensors, e-stop |
 | | Force control of the coupling. There is no contact force model of the latch in this sim |
 
 ## Roadmap

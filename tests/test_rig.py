@@ -311,6 +311,23 @@ def test_sysid_on_the_real_arm_path_sends_nothing_in_dry_run():
         S.schedule((10.0,))                                    # would be split by max_relative_target
 
 
+def test_report_shows_every_value_against_its_limit_and_leaves_sign_off_empty():
+    import hashlib
+    import re
+
+    from scripts.render_record import render
+    rec, _log, _ctx = asyncio.run(run(7, verbose=False))
+    raw = __import__("json").dumps(rec).encode()
+    page = render(rec, raw)
+    assert "SIMULATION" in page and "STOPPED" in page
+    assert hashlib.sha256(raw).hexdigest() in page
+    bad = re.findall(r"<td class='bad'>([^<]+)</td>", page)
+    assert bad == ["338"]                                       # port 3 hold drop, the only value outside its limit
+    assert "first pressure hold did not pass" in page           # port 2's retry is explained, not hidden
+    assert "Accept with conditions" in page and "Signature" in page
+    assert "<script" not in page
+
+
 def test_full_rack_run_on_so101_matches_the_modelled_arm_outcome():
     from sim.so101_rack import So101RackArm
     rec, _log, _ctx = asyncio.run(run(7, arm=So101RackArm(seed=7), verbose=False))
